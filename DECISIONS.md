@@ -82,3 +82,72 @@ so TypeScript 7 isn't usable yet), `typescript-eslint`, `eslint`, `@eslint/js`,
   the turns `Me`/`You`, and asks DeepSeek not to mention a sync, pasted context,
   a recap or another assistant. Results from the live site are recorded under
   "DeepSeek head" below.
+
+## DeepSeek head
+
+- **Live page, inspected 10 Dec 2026 (Chrome 159).** Message box: a `<textarea>`
+  with placeholder "Message DeepSeek" (accessible name, so `role=textbox[name=…]`
+  works). DeepThink and Search are `div.ds-toggle-button` elements with
+  `aria-pressed` and a text label, but **no ARIA role**, so role selectors can't
+  find them and the defaults use `[aria-pressed]:has-text("DeepThink")`. Send is
+  an unlabeled `div[role=button].ds-button--primary.ds-button--filled.ds-button--circle`,
+  disabled through the `ds-button--disabled` class. Upload is a hidden
+  `input[type=file]`. The reply is `.ds-markdown.ds-assistant-message-main-content`.
+  DeepThink reasoning is a separate `.ds-think-content .ds-markdown`, which the
+  page-text fallback skips. Each selector keeps role and label alternatives first
+  (joined with `||`) in case DeepSeek adds proper roles later.
+- **Reply stream format (live).** SSE from `/api/v0/chat/completion`. There's a
+  snapshot event `{"v":{"response":{…,"fragments":[…]}}}`, then patches
+  `{"p":"response/fragments/-1/content","o":"APPEND","v":"…"}` and bare `{"v":"…"}`
+  continuations. When the reply moves from reasoning to answer, the whole
+  `response/fragments` array is replaced (no `o`, i.e. SET) with the final THINK
+  fragment and a new RESPONSE fragment. A `BATCH` carries usage and `quasi_status`,
+  then `response/status` is SET to `FINISHED`. Extra events: `ready`,
+  `update_session`, `update_chat_status`, `title`, `close`. The parser applies
+  the patches to a generic tree rather than matching shapes, so it also handles
+  the older `response/content` / `thinking_content` format. A scrubbed live
+  sample (test prompt only) is in `test/fixtures/streams/`.
+- **Toggles: who wins.** The daemon remembers the toggle state it last saw or
+  set on the page. A toggle that differs from that on the next send was
+  clicked in the browser, so it's adopted as the new desired state. A toggle
+  changed with `/think` or `/search` since the last send is set on the page,
+  even if the browser also changed it. On a fresh daemon the terminal's
+  desired state (default on) is applied.
+- **Paste = `keyboard.insertText`.** CDP `Input.insertText` delivers the whole
+  text as one input, as a paste does, without touching the user's clipboard.
+- **Daemon security.** Unix socket in a 0700 folder with 0600 permissions, or a
+  named pipe on Windows. Because a Windows named pipe's default ACL lets other
+  local accounts open it for reading, every request also carries a random
+  per-daemon token from `daemon.json` in the user's data folder (mode 0600).
+- **One message at a time.** Requests that touch the page run one after
+  another. A minimum gap (`deepseek.min_send_gap_s`, default 4s) is enforced
+  in the daemon. A failure *before* Send is clicked is retried once after
+  `deepseek.retry_wait_s` (default 10s); once Send has been clicked it is never
+  retried. The daily count is a warning only (`deepseek.daily_soft_limit`, default 300).
+- **Windowless Chrome on macOS.** Closing Chrome's last window leaves Chrome
+  running with no windows, and Playwright can't attach to it in that state
+  ("Browser context management is not supported"). When BERUNDA reuses a
+  running Chrome with no tabs, it first opens a window through CDP
+  `Target.createTarget`, the same as clicking the Dock icon.
+- **Graceful Chrome shutdown.** `berunda stop` closes Chrome with CDP
+  `Browser.close`, as quitting it would, so the profile (where DeepSeek keeps
+  its sign-in) is saved. A hard kill happens only if Chrome hasn't exited
+  after 10s.
+- **Signed-in detection needs positive evidence.** Right after load, the page
+  briefly shows neither the chat box nor the sign-in form and may still
+  redirect. Signed in means the message box is showing and no sign-in form is,
+  and it's confirmed twice. Signed out is announced only on the sign-in page
+  or after it has lasted 4 seconds.
+- **Stale daemons.** `daemon.json` records a build id (version + mtime of the
+  CLI entry). A terminal from a different build stops the old daemon and starts
+  its own.
+- **`BERUNDA_DEBUG_STREAM_DIR`** (off by default) makes the daemon write raw
+  reply streams to that folder. It was used once to record the live format.
+  `BERUNDA_CHROME_NO_SANDBOX=1` exists only for CI containers whose kernel
+  blocks Chrome's sandbox.
+- **`doctor --live` uses a throwaway chat.** The DeepSeek test prompt
+  ("Reply with only the word: pong", DeepThink and Search off) goes to a new
+  chat, so it never lands in the session's thread.
+- **Defaults kept:** `min_send_gap_s = 4` and `daily_soft_limit = 300` (open
+  question in the spec). Four seconds is under the time a person takes to read
+  a reply and type the next message; 300 a day is well above normal heavy use.

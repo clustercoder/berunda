@@ -34,3 +34,5 @@ jobs:
         env:
           # CI has no display on Linux; tests that drive Chrome use headless mode.
           BERUNDA_TEST_HEADLESS: "1"
+          # Ubuntu runners block Chrome's sandbox (AppArmor user namespaces).
+          BERUNDA_CHROME_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '0' }}

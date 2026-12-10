@@ -165,3 +165,6 @@ BUILD_PROMPT.md
 # Build output
 dist/
 release/
+
+# BERUNDA transcript (plain-text conversation)
+.berunda/

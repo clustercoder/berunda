@@ -1,0 +1,56 @@
+event: ready
+data: {"request_message_id":1,"response_message_id":2,"model_type":"default"}
+
+event: update_session
+data: {"updated_at":1796900951.0346029}
+
+data: {"v":{"response":{"message_id":2,"parent_id":1,"model":"","role":"ASSISTANT","thinking_enabled":true,"ban_edit":false,"ban_regenerate":false,"status":"WIP","incomplete_message":null,"accumulated_token_usage":0,"feedback":null,"inserted_at":1796900951.0167499,"search_enabled":false,"fragments":[{"id":2,"type":"THINK","content":"We","elapsed_secs":null,"references":[],"stage_id":1}],"conversation_mode":"DEFAULT","has_pending_fragment":false,"auto_continue":false,"search_triggered":false,"extra_search_providers":[]}}}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" need"}
+
+data: {"v":" answer"}
+
+data: {"v":" exactly"}
+
+data: {"v":" sentence"}
+
+data: {"v":"."}
+
+data: {"v":" Need"}
+
+data: {"v":" comply"}
+
+data: {"v":"."}
+
+data: {"p":"response/fragments/-1/elapsed_secs","o":"SET","v":0.240959529}
+
+data: {"p":"response/fragments","v":[{"id":2,"type":"THINK","content":"We need answer exactly sentence. Need comply.","elapsed_secs":0.240959529,"references":[],"stage_id":1},{"id":3,"type":"RESPONSE","content":"The","references":[],"stage_id":1}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" her"}
+
+data: {"v":"on"}
+
+data: {"v":" flies"}
+
+data: {"v":" at"}
+
+data: {"v":" dawn"}
+
+data: {"v":"."}
+
+data: {"p":"response","o":"BATCH","v":[{"p":"accumulated_token_usage","v":85},{"p":"quasi_status","v":"FINISHED"},{"p":"usage_breakdown","v":{"title":"Quota used","description":"Calculated at off-peak rates","badges":[{"text":"Free","style":"secondary"}],"cost":[{"value":"$0.0000219","currency":"USD"}],"sections":[{"items":[{"title":"Input","subtitle":"Cache miss","unit_price":"$0.15 / 1M tokens","quantity":"78 tokens","cost":"$0.0000117"},{"title":"Output","unit_price":"$0.6 / 1M tokens","quantity":"17 tokens","cost":"$0.0000102"}]}],"footer":{"text":"Context usage as of this turn: 0%","progress":0.00008367723034274193}}}]}
+
+event: update_chat_status
+data: {"generated_at":1796900951.484,"mute":null,"quotas":[]}
+
+data: {"p":"response/status","o":"SET","v":"FINISHED"}
+
+event: update_session
+data: {"updated_at":1796900951.489827}
+
+event: title
+data: {"content":"Format test exact reply"}
+
+event: close
+data: {"click_behavior":"none","auto_resume":false}
+
