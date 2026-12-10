@@ -42,6 +42,10 @@ export class Session {
   private cache = new Map<Head, { rev: number; plan: HandoffPlan }>();
   private busy = false;
   private history: string[] = [];
+  private queue: string[] = [];
+  private pendingAsk: ((line: string) => void) | null = null;
+  private inputClosed = false;
+  private finish: ((code: number) => void) | null = null;
 
   constructor(
     readonly cfg: Config,
@@ -93,16 +97,18 @@ export class Session {
     return this.client;
   }
 
+  /** Ask a question; the next input line answers it. */
   private ask(q: string): Promise<string> {
+    process.stdout.write(q);
     return new Promise((resolve) => {
-      if (this.rl) this.rl.question(q, resolve);
-      else {
-        const tmp = readline.createInterface({ input: process.stdin, output: process.stdout });
-        tmp.question(q, (a) => {
-          tmp.close();
-          resolve(a);
-        });
+      const queued = this.queue.shift();
+      if (queued !== undefined) {
+        out(queued);
+        resolve(queued);
+        return;
       }
+      this.pendingAsk = resolve;
+      if (!this.rl) this.openReadline();
     });
   }
 
@@ -392,6 +398,28 @@ export class Session {
     rl.on("history", (h: string[]) => {
       this.history = h;
     });
+    rl.on("line", (line) => {
+      if (this.pendingAsk) {
+        const answer = this.pendingAsk;
+        this.pendingAsk = null;
+        answer(line);
+        return;
+      }
+      this.queue.push(line);
+      this.pump();
+    });
+    rl.on("close", () => {
+      if (this.rl !== rl) return; // closed on purpose to hand the terminal to Claude
+      this.inputClosed = true;
+      this.rl = null;
+      this.pendingAsk?.("");
+      this.pendingAsk = null;
+      this.pump();
+    });
+    rl.on("SIGINT", () => {
+      if (this.busy) out(ui.dim("\n(waiting for the current reply to finish; /quit afterwards to leave)"));
+      else rl.close();
+    });
     this.rl = rl;
     return rl;
   }
@@ -399,8 +427,46 @@ export class Session {
   private closeReadline(): void {
     const rl = this.rl;
     this.rl = null;
-    rl?.removeAllListeners("close");
     rl?.close();
+  }
+
+  private showPrompt(): void {
+    if (!this.rl) this.openReadline();
+    this.rl?.setPrompt(this.prompt());
+    this.rl?.prompt();
+  }
+
+  /** Handle queued input lines one at a time; nothing is sent in parallel. */
+  private pump(): void {
+    if (this.busy) return;
+    const line = this.queue.shift();
+    if (line === undefined) {
+      if (this.inputClosed) this.end(0);
+      return;
+    }
+    this.busy = true;
+    if (!process.stdin.isTTY) out(`${this.prompt()}${line}`);
+    this.handle(line)
+      .then((keep) => {
+        this.busy = false;
+        if (!keep) return this.end(0);
+        if (this.queue.length === 0 && !this.inputClosed) this.showPrompt();
+        this.pump();
+      })
+      .catch((e: unknown) => {
+        this.busy = false;
+        out("");
+        err(ui.bad(formatError(e)));
+        if (this.queue.length === 0 && !this.inputClosed) this.showPrompt();
+        this.pump();
+      });
+  }
+
+  private end(code: number): void {
+    const f = this.finish;
+    this.finish = null;
+    this.closeReadline();
+    f?.(code);
   }
 
   /** The interactive loop. */
@@ -417,31 +483,8 @@ export class Session {
     out(ui.head("berunda") + ui.dim(` · ${n ? `resuming ${n} turns` : "new session"} · /help for commands`));
     this.prebuild();
     return new Promise<number>((resolve) => {
-      const loop = (): void => {
-        const rl = this.rl ?? this.openReadline();
-        rl.once("close", () => resolve(0));
-        rl.question(this.prompt(), (line) => {
-          if (this.busy) return;
-          this.busy = true;
-          this.handle(line)
-            .then((keep) => {
-              this.busy = false;
-              if (!keep) {
-                this.closeReadline();
-                resolve(0);
-                return;
-              }
-              loop();
-            })
-            .catch((e: unknown) => {
-              this.busy = false;
-              out("");
-              err(ui.bad(formatError(e)));
-              loop();
-            });
-        });
-      };
-      loop();
+      this.finish = resolve;
+      this.showPrompt();
     });
   }
 }

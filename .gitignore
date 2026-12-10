@@ -168,3 +168,5 @@ release/
 
 # BERUNDA transcript (plain-text conversation)
 .berunda/
+*.bun-build
+*.tgz

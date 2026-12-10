@@ -208,3 +208,24 @@ so TypeScript 7 isn't usable yet), `typescript-eslint`, `eslint`, `@eslint/js`,
 - **`doctor --live` for Claude** opens Claude Code interactively with a one-line
   test prompt in a new session. You type `/exit` after it replies, and the
   reply is read from that session's file.
+
+## Packaging
+
+- **npm install from a packed tarball is the main install path.** No npm publish
+  (hard rule). `npm pack` gives a 50 kB tarball with 35 files; CI installs it
+  globally into a clean prefix on Windows, macOS and Linux and runs a first
+  session with the installed `berunda` (`test/e2e/cli.test.ts`).
+- **Bun single-file binary: works.** Bun 1.4.5 `bun build --compile src/cli.ts`
+  gives a 96 MB executable. On macOS arm64 it passed the same first-session
+  tests: chat through Playwright over CDP, daemon, export, `new`, doctor. In a
+  compiled binary there's no `cli.js`, so the daemon is started as
+  `<binary> __daemon`. CI builds and tests a binary on all three OSes and uploads
+  it as a workflow artifact. It's optional: the binary is built from the same
+  pinned lockfile and has no auto-update.
+- **Node single-executable (SEA): doesn't work.** Homebrew's Node has SEA
+  disabled. The official Node 26.15.0 build (checksum verified) builds the
+  executable, but it fails at startup: inside SEA, `require` only loads
+  built-ins, and playwright-core reads its own `package.json` and other files
+  at runtime (`ERR_UNKNOWN_BUILTIN_MODULE: …/playwright-core/package.json`).
+  Getting it to work would mean patching Playwright or shipping it beside the
+  binary, which defeats the point of a single file. Not pursued.
