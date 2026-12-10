@@ -1,0 +1,18 @@
+event: ready
+data: {"request_message_id":1,"response_message_id":2}
+
+data: {"v":{"response":{"message_id":2,"status":"WIP","fragments":[]}}}
+
+data: {"p":"response/fragments","o":"APPEND","v":[{"id":1,"type":"THINK","content":"Short"}]}
+
+data: {"p":"response/fragments/-1/content","v":" thought."}
+
+data: {"p":"response/fragments","o":"APPEND","v":[{"id":2,"type":"RESPONSE","content":"Final"}]}
+
+data: {"p":"response/fragments/-1/content","v":" answer."}
+
+data: {"p":"response/status","o":"SET","v":"FINISHED"}
+
+event: close
+data: {"click_behavior":"none"}
+

@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DeepSeek mock</title>
+<style>
+  body { font-family: sans-serif; margin: 0; }
+  #messages { padding: 1em; }
+  .ds-toggle-button { display: inline-block; border: 1px solid #999; padding: 4px 8px; margin: 4px; cursor: pointer; border-radius: 12px; }
+  .ds-toggle-button[aria-pressed="true"] { background: #4d6bfe; color: white; }
+  #send { display: inline-block; width: 32px; height: 32px; background: #4d6bfe; border-radius: 50%; cursor: pointer; }
+  #send.ds-button--disabled { background: #ccc; }
+  #challenge { position: fixed; inset: 0; background: rgba(0,0,0,.6); color: white; padding: 4em; display: none; }
+  .file-chip { font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div role="button" tabindex="0" class="new-chat" id="new-chat">New chat</div>
+  <div id="messages"></div>
+  <div id="composer">
+    <textarea id="chat-input" placeholder="Message DeepSeek" rows="3" cols="80"></textarea>
+    <div id="files"></div>
+    <div>
+      <!-- Mirrors the live page (Dec 2026): toggles are divs with aria-pressed and no role; Send has no label. -->
+      <div tabindex="0" aria-pressed="false" class="f79352dc ds-toggle-button ds-toggle-button--m" id="think"><div class="ds-toggle-button__icon"></div><span class="_6dbc175">DeepThink</span></div>
+      <div tabindex="0" aria-pressed="false" class="f79352dc ds-toggle-button ds-toggle-button--m" id="search"><div class="ds-toggle-button__icon"></div><span class="_6dbc175">Search</span></div>
+      <div role="button" class="ds-button ds-button--iconLabelPrimary ds-button--icon" tabindex="0" id="attach"><svg width="16" height="16"></svg></div>
+      <input type="file" id="upload" style="display:none" multiple>
+      <div role="button" id="send" class="ds-button ds-button--primary ds-button--filled ds-button--circle ds-button--m ds-button--disabled"><svg width="16" height="16"><path d="M0 0h16v16z"/></svg></div>
+    </div>
+  </div>
+</div>
+<div id="challenge"><p>Please verify you are human.</p><button id="solve">I am human</button></div>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const input = $("chat-input"), send = $("send"), msgs = $("messages");
+  const files = [];
+  let busy = false, uploading = 0;
+  const state = window.__mockState = { think: false, search: false };
+  const setToggle = (el, key, on) => { state[key] = on; el.setAttribute("aria-pressed", String(on)); };
+  // The real site remembers toggles in the page; the mock starts with them off.
+  $("think").addEventListener("click", () => setToggle($("think"), "think", !state.think));
+  $("search").addEventListener("click", () => setToggle($("search"), "search", !state.search));
+  const refresh = () => {
+    const disabled = busy || uploading > 0 || input.value.trim() === "";
+    send.classList.toggle("ds-button--disabled", disabled);
+    if (disabled) send.removeAttribute("tabindex"); else send.setAttribute("tabindex", "0");
+  };
+  input.addEventListener("input", refresh);
+  $("solve").addEventListener("click", () => { $("challenge").style.display = "none"; fetch("/mock/solve", { method: "POST" }); });
+  if (location.search.includes("challenge=1") || document.cookie.includes("challenge=1")) $("challenge").style.display = "block";
+  window.__showChallenge = () => { $("challenge").style.display = "block"; };
+  $("upload").addEventListener("change", async () => {
+    for (const f of $("upload").files) {
+      uploading++; refresh();
+      const chip = document.createElement("div"); chip.className = "file-chip"; chip.textContent = "Uploading " + f.name; $("files").appendChild(chip);
+      const body = await f.text();
+      const r = await fetch("/api/v0/file/upload_file", { method: "POST", headers: { "x-file-name": f.name }, body });
+      const j = await r.json();
+      await new Promise((res) => setTimeout(res, 300));
+      files.push(j.id); chip.textContent = f.name; uploading--; refresh();
+    }
+  });
+  $("new-chat").addEventListener("click", () => { location.href = "/"; });
+  const parseLine = (doc, line, last) => {
+    if (!line.startsWith("data:")) return last;
+    let m; try { m = JSON.parse(line.slice(5)); } catch { return last; }
+    if (typeof m.x_text === "string") { doc.resp.content = (doc.resp.content || "") + m.x_text; return last; }
+    if (!("v" in m)) return last;
+    if (!m.p && !last.p && typeof m.v === "object") { doc.resp = m.v.response; return last; }
+    const p = m.p || last.p;
+    if (p === "response/fragments") { if (m.o === "APPEND") doc.resp.fragments.push(...m.v); else doc.resp.fragments = m.v; return { p }; }
+    if (p === "response/fragments/-1/elapsed_secs") return { p };
+    if (p === "response/fragments/-1/content") { doc.resp.fragments[doc.resp.fragments.length - 1].content += m.v; return { p }; }
+    if (p === "response/content") { doc.resp.content = (doc.resp.content || "") + m.v; return { p }; }
+    if (p === "response/thinking_content") { doc.resp.thinking_content = (doc.resp.thinking_content || "") + m.v; return { p }; }
+    return { p };
+  };
+  async function submit() {
+    if (send.classList.contains("ds-button--disabled")) return;
+    const prompt = input.value; input.value = ""; busy = true; refresh();
+    const u = document.createElement("div"); u.className = "d29f3d7d ds-message"; u.textContent = prompt; msgs.appendChild(u);
+    const wrap = document.createElement("div"); wrap.className = "ds-message _63c77b1";
+    const thinkBox = document.createElement("div"); thinkBox.className = "e1675d8b ds-think-content";
+    const think = document.createElement("div"); think.className = "ds-markdown"; thinkBox.appendChild(think);
+    const md = document.createElement("div"); md.className = "ds-markdown ds-assistant-message-main-content";
+    wrap.append(thinkBox, md); msgs.appendChild(wrap);
+    const chatId = location.pathname.startsWith("/a/chat/s/") ? location.pathname.split("/").pop() : null;
+    const res = await fetch("/api/v0/chat/completion", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chat_session_id: chatId, prompt, thinking_enabled: state.think, search_enabled: state.search, ref_file_ids: files.splice(0) }),
+    });
+    const newId = res.headers.get("x-chat-id");
+    const reader = res.body.getReader(); const dec = new TextDecoder();
+    let buf = "", doc = { resp: { fragments: [] } }, last = {};
+    for (;;) {
+      const { done, value } = await reader.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i; while ((i = buf.indexOf("\n")) !== -1) { const line = buf.slice(0, i); buf = buf.slice(i + 1); last = parseLine(doc, line, last); }
+      const fr = doc.resp.fragments || [];
+      think.textContent = fr.filter((f) => f.type === "THINK").map((f) => f.content).join("") + (doc.resp.thinking_content || "");
+      md.textContent = fr.filter((f) => f.type === "RESPONSE").map((f) => f.content).join("") + (doc.resp.content || "");
+    }
+    if (!chatId && newId) history.pushState({}, "", "/a/chat/s/" + newId);
+    busy = false; refresh();
+  }
+  send.addEventListener("click", submit);
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+})();
+</script>
+</body>
+</html>

@@ -26,6 +26,10 @@ export interface Config {
     paste_limit_chars: number;
     reply_timeout_s: number;
     retry_wait_s: number;
+    /** Regex for the page's completion request URLs whose stream is copied. */
+    stream_url_pattern: string;
+    /** Regex matched against a toggle's class names when it has no aria state. */
+    toggle_on_pattern: string;
     selectors: Selectors;
   };
   chrome: {
@@ -62,15 +66,17 @@ export const DEFAULT_CONFIG: Config = {
     paste_limit_chars: 20000,
     reply_timeout_s: 600,
     retry_wait_s: 10,
+    stream_url_pattern: "/api/v0/chat/(completion|regenerate|resume_stream|continue)",
+    toggle_on_pattern: "(^|[\\s_-])(selected|active|toggled|checked|on)($|[\\s_-])",
     selectors: {
-      input: "role=textbox || textarea",
-      send: "role=button[name=/^send/i] || div[role=button]:has(svg) >> nth=-1",
-      think_toggle: "role=button[name=/deepthink/i] || role=button[name=/深度思考/]",
-      search_toggle: "role=button[name=/^search$/i] || role=button[name=/联网搜索|智能搜索/]",
+      input: "role=textbox[name=/message deepseek|给 DeepSeek 发送消息/i] || textarea[placeholder*=DeepSeek]",
+      send: "role=button[name=/^send/i] || div[role=button].ds-button--primary.ds-button--filled.ds-button--circle",
+      think_toggle: "role=button[name=/^deepthink$|^深度思考$/i] || [aria-pressed]:has-text(\"DeepThink\") || [aria-pressed]:has-text(\"深度思考\")",
+      search_toggle: "role=button[name=/^search$|^联网搜索$|^智能搜索$/i] || [aria-pressed]:has-text(\"Search\") || [aria-pressed]:has-text(\"联网搜索\")",
       upload: "input[type=file]",
-      reply: ".ds-markdown",
-      new_chat: "role=button[name=/new chat/i] || text=/New chat|开启新对话/",
-      signed_out: "role=button[name=/log in|sign in|登录/i] || input[type=password]",
+      reply: ".ds-markdown.ds-assistant-message-main-content || .ds-message > .ds-markdown",
+      new_chat: "text=/^New chat$|^开启新对话$/",
+      signed_out: "input[type=password] || role=button[name=/^log in$|^sign in$|^登录$/i]",
       challenge: "iframe[src*=captcha] || iframe[src*=challenge] || text=/verify you are human|unusual activity|安全验证/i",
     },
   },
@@ -147,6 +153,13 @@ function validate(cfg: Config): Config {
   }
   if (cfg.handoff.verbatim_max_tokens > cfg.handoff.local_compact_max_tokens) {
     throw new BerundaError("config", "handoff.verbatim_max_tokens must not exceed handoff.local_compact_max_tokens", "handoff.verbatim_max_tokens");
+  }
+  for (const key of ["stream_url_pattern", "toggle_on_pattern"] as const) {
+    try {
+      new RegExp(cfg.deepseek[key]);
+    } catch (err) {
+      throw new BerundaError("config", `deepseek.${key} is not a valid regular expression: ${errorMessage(err)}`, `deepseek.${key}`);
+    }
   }
   for (const [k, v] of Object.entries(cfg.deepseek.selectors) as [string, string][]) {
     if (!v.trim()) throw new BerundaError("config", `Selector deepseek.selectors.${k} is empty`, `deepseek.selectors.${k}`);
