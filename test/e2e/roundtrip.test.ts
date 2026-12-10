@@ -36,7 +36,8 @@ describe("round trip DeepSeek → Claude → DeepSeek (mock DeepSeek, stand-in c
     await h.close();
   });
 
-  it("chats with DeepSeek first", async () => {
+  // The first send also opens the page in a cold Chrome: slow on Windows runners.
+  it("chats with DeepSeek first", { timeout: 120000 }, async () => {
     await session.handle("Remember this: the codename is BLUE HERON.");
     const turns = session.transcript.all();
     expect(turns.map((t) => [t.role, t.head ?? null])).toEqual([
