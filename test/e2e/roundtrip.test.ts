@@ -155,8 +155,12 @@ describe("round trip DeepSeek → Claude → DeepSeek (mock DeepSeek, stand-in c
     expect(session.state.claude_mode).toBe("message");
     const msgFile = sessionPath(project, session.state.claude_session_id ?? "");
     const first = JSON.parse(fs.readFileSync(msgFile, "utf8").split("\n")[0] ?? "{}") as { message: { content: string } };
-    expect(first.message.content).toContain("Me: One more DeepSeek message");
-    expect(first.message.content).toContain("You: Echo: One more DeepSeek message");
+    // claude.cmd (Windows) can't take a multi-line argument: the recap then travels as an @file mention.
+    const ref = /^Our conversation so far is in @(\S+)\./.exec(first.message.content)?.[1];
+    const recap = ref ? fs.readFileSync(path.join(project, ref), "utf8") : first.message.content;
+    expect(ref !== undefined).toBe(process.platform === "win32");
+    expect(recap).toContain("Me: One more DeepSeek message");
+    expect(recap).toContain("You: Echo: One more DeepSeek message");
     // The recap prompt is plumbing: not imported as a user turn.
     expect(session.transcript.all().some((t) => t.role === "user" && t.text.startsWith("Here is our conversation so far"))).toBe(false);
   });

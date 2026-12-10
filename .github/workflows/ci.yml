@@ -91,7 +91,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p release
-          OUT="release/berunda-${RUNNER_OS,,}-${RUNNER_ARCH,,}"
+          OUT="release/berunda-$(echo "$RUNNER_OS-$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
           [ "$RUNNER_OS" = "Windows" ] && OUT="$OUT.exe"
           bun build --compile src/cli.ts --outfile "$OUT"
           "$OUT" --version
