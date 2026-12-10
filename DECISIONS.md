@@ -49,3 +49,36 @@ so TypeScript 7 isn't usable yet), `typescript-eslint`, `eslint`, `@eslint/js`,
 - **User turns are logged only once the active head accepted them.** A send that
   fails is reported and not logged, so a later handoff can never carry a message
   the user thinks was never sent.
+
+## Handoff engine
+
+- **DeepSeek syncs ride along with your next message.** On a switch back to
+  DeepSeek nothing is sent right away. The sync is put in front of the next
+  thing you type and sent as one message, so DeepSeek answers your actual
+  question rather than acknowledging the sync. That saves one DeepSeek message
+  per switch and matches "one message at a time, only on user input".
+- **Code dedupe references** read `[same as the code in turn 14, starting \`def login(...)\`]`.
+  The turn number follows the spec. The first line is added because neither model
+  knows BERUNDA's turn numbers, but both can match a first line. A block counts as
+  "long" at `handoff.dedupe_min_lines` lines (default 8, a new setting).
+- **Compaction keeps** headings and list items (shortened), the first paragraph,
+  the first sentence of each later paragraph, and the first 4 lines of each code
+  block, for every item except the last `handoff.keep_last_turns`. If the
+  compacted delta is still over `local_compact_max_tokens`, the tier becomes
+  "summary".
+- **Summary placement for Claude.** Claude's history must alternate user and
+  assistant turns. When a summary replaces older turns, the first of those user
+  messages stays in front (compacted), then the summary as Claude's own reply,
+  then the kept turns word for word.
+- **Preview choices.** `full` sends every turn word for word; `compact` uses the
+  tier's treatment (local compaction, or a source-model summary); `cancel` sends
+  nothing and marks nothing as seen.
+- **Self-reference rules** cover "As X, …", "I'm X(, an AI assistant made by Y)",
+  "My name is X", "an AI assistant developed by Y", "X here!" and "I, X, …", for
+  each head's product and model names. They apply only to assistant text carried
+  to the *other* head. The user's own words are never rewritten.
+- **Sync header wording** (open question in the spec): see
+  `src/handoff/render.ts`. It says the turns are "our same conversation", labels
+  the turns `Me`/`You`, and asks DeepSeek not to mention a sync, pasted context,
+  a recap or another assistant. Results from the live site are recorded under
+  "DeepSeek head" below.
