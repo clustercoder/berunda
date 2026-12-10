@@ -1,0 +1,182 @@
+import fs from "node:fs";
+import path from "node:path";
+import { parse as parseToml } from "smol-toml";
+import { BerundaError, errorMessage } from "./errors.js";
+import { PROJECT_FILES, projectDir, userConfigDir } from "./paths.js";
+
+export interface Selectors {
+  input: string;
+  send: string;
+  think_toggle: string;
+  search_toggle: string;
+  upload: string;
+  reply: string;
+  new_chat: string;
+  signed_out: string;
+  challenge: string;
+}
+
+export interface Config {
+  deepseek: {
+    url: string;
+    think: boolean;
+    search: boolean;
+    min_send_gap_s: number;
+    daily_soft_limit: number;
+    paste_limit_chars: number;
+    reply_timeout_s: number;
+    retry_wait_s: number;
+    selectors: Selectors;
+  };
+  chrome: {
+    path: string;
+    profile_dir: string;
+    headless: boolean;
+  };
+  claude: {
+    binary: string;
+    injection: "native" | "message";
+  };
+  handoff: {
+    verbatim_max_tokens: number;
+    local_compact_max_tokens: number;
+    keep_last_turns: number;
+    preview_min_tokens: number;
+    rewrite_self_references: boolean;
+    dedupe_min_lines: number;
+  };
+}
+
+/**
+ * Defaults. Selectors were taken from the live chat.deepseek.com page during
+ * the build (see DECISIONS.md); each is a Playwright selector, role and label
+ * first, CSS last. A selector may list fallbacks separated by " || ".
+ */
+export const DEFAULT_CONFIG: Config = {
+  deepseek: {
+    url: "https://chat.deepseek.com/",
+    think: true,
+    search: true,
+    min_send_gap_s: 4,
+    daily_soft_limit: 300,
+    paste_limit_chars: 20000,
+    reply_timeout_s: 600,
+    retry_wait_s: 10,
+    selectors: {
+      input: "role=textbox || textarea",
+      send: "role=button[name=/^send/i] || div[role=button]:has(svg) >> nth=-1",
+      think_toggle: "role=button[name=/deepthink/i] || role=button[name=/深度思考/]",
+      search_toggle: "role=button[name=/^search$/i] || role=button[name=/联网搜索|智能搜索/]",
+      upload: "input[type=file]",
+      reply: ".ds-markdown",
+      new_chat: "role=button[name=/new chat/i] || text=/New chat|开启新对话/",
+      signed_out: "role=button[name=/log in|sign in|登录/i] || input[type=password]",
+      challenge: "iframe[src*=captcha] || iframe[src*=challenge] || text=/verify you are human|unusual activity|安全验证/i",
+    },
+  },
+  chrome: {
+    path: "auto",
+    profile_dir: "auto",
+    headless: false,
+  },
+  claude: {
+    binary: "auto",
+    injection: "native",
+  },
+  handoff: {
+    verbatim_max_tokens: 8000,
+    local_compact_max_tokens: 32000,
+    keep_last_turns: 6,
+    preview_min_tokens: 1500,
+    rewrite_self_references: true,
+    dedupe_min_lines: 8,
+  },
+};
+
+type Json = string | number | boolean | null | Json[] | { [k: string]: Json };
+type Obj = Record<string, unknown>;
+
+function isObj(v: unknown): v is Obj {
+  return typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof Date);
+}
+
+/** Merge `override` onto `base`, checking every key and value type against the defaults. */
+function mergeChecked(base: Obj, override: Obj, source: string, prefix: string): Obj {
+  const out: Obj = { ...base };
+  for (const [key, value] of Object.entries(override)) {
+    const fullKey = prefix ? `${prefix}.${key}` : key;
+    if (!(key in base)) {
+      throw new BerundaError("config", `Unknown setting "${fullKey}" in ${source}`, fullKey, "Remove it or check the spelling against the defaults in README.md.");
+    }
+    const def = base[key];
+    if (isObj(def)) {
+      if (!isObj(value)) throw new BerundaError("config", `"${fullKey}" in ${source} must be a table`, fullKey);
+      out[key] = mergeChecked(def, value, source, fullKey);
+      continue;
+    }
+    if (typeof value !== typeof def) {
+      throw new BerundaError("config", `"${fullKey}" in ${source} must be a ${typeof def}, got ${typeof value}`, fullKey);
+    }
+    if (typeof value === "number" && (!Number.isFinite(value) || value < 0)) {
+      throw new BerundaError("config", `"${fullKey}" in ${source} must be a non-negative number`, fullKey);
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+function readToml(file: string): Obj | undefined {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new BerundaError("config", `Cannot read ${file}: ${errorMessage(err)}`, "(file permissions)");
+  }
+  try {
+    return parseToml(raw);
+  } catch (err) {
+    throw new BerundaError("config", `${file} is not valid TOML: ${errorMessage(err)}`, "(syntax)");
+  }
+}
+
+function validate(cfg: Config): Config {
+  const inj = cfg.claude.injection;
+  if (inj !== "native" && inj !== "message") {
+    throw new BerundaError("config", `claude.injection must be "native" or "message", got "${String(inj)}"`, "claude.injection");
+  }
+  if (cfg.handoff.verbatim_max_tokens > cfg.handoff.local_compact_max_tokens) {
+    throw new BerundaError("config", "handoff.verbatim_max_tokens must not exceed handoff.local_compact_max_tokens", "handoff.verbatim_max_tokens");
+  }
+  for (const [k, v] of Object.entries(cfg.deepseek.selectors) as [string, string][]) {
+    if (!v.trim()) throw new BerundaError("config", `Selector deepseek.selectors.${k} is empty`, `deepseek.selectors.${k}`);
+  }
+  return cfg;
+}
+
+export interface LoadedConfig {
+  config: Config;
+  sources: string[];
+}
+
+export function userConfigPath(): string {
+  return path.join(userConfigDir(), PROJECT_FILES.config);
+}
+
+export function loadConfig(cwd: string): LoadedConfig {
+  const sources: string[] = [];
+  let merged = DEFAULT_CONFIG as unknown as Obj;
+  const files = [userConfigPath(), path.join(projectDir(cwd), PROJECT_FILES.config)];
+  for (const file of files) {
+    const data = readToml(file);
+    if (!data) continue;
+    merged = mergeChecked(merged, data, file, "");
+    sources.push(file);
+  }
+  return { config: validate(structuredClone(merged) as unknown as Config), sources };
+}
+
+/** For tests and in-memory overrides. */
+export function configWith(override: Record<string, Json>): Config {
+  return validate(structuredClone(mergeChecked(DEFAULT_CONFIG as unknown as Obj, override, "override", "")) as unknown as Config);
+}

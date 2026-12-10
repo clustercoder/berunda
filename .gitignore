@@ -161,3 +161,7 @@ vite.config.ts.timestamp-*
 BERUNDA_SPEC.md
 BUILD_PROMPT.md
 
+
+# Build output
+dist/
+release/
