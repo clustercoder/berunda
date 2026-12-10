@@ -82,6 +82,7 @@ export class Transcript {
   private readonly byId = new Map<number, Turn>();
   private nextId = 1;
   private recovered = 0;
+  private rev = 0;
 
   private constructor(file: string) {
     this.file = file;
@@ -133,7 +134,13 @@ export class Transcript {
     return t;
   }
 
+  /** Changes on every append or seen update; used to cache prepared handoffs. */
+  get revision(): number {
+    return this.rev;
+  }
+
   private apply(line: Line): void {
+    this.rev++;
     if (line.kind === "turn") {
       const copy: Turn = { ...line, seen_by: [...line.seen_by] };
       delete (copy as Partial<TurnLine>).kind;

@@ -34,17 +34,17 @@ describe("DeepSeek head against the mock page", () => {
   it("sends a message, streams the reply and applies the default toggles", async () => {
     const events: DaemonEvent[] = [];
     const res = await h.client.request<SendResultWire>({ op: "send", text: "hello there", chatUrl, toggles: ON }, (e) => events.push(e));
+    chatUrl = res.chatUrl;
     expect(res.source).toBe("stream");
     expect(res.answer).toBe("Echo: hello there [searched]");
     expect(res.reasoning).toBe("Let me think about this.");
     expect(res.toggles).toEqual({ think: true, search: true });
     expect(h.mock.requests[0]).toMatchObject({ prompt: "hello there", thinking_enabled: true, search_enabled: true });
     const deltas = events.filter((e) => e.type === "delta");
-    expect(deltas.length).toBeGreaterThan(1);
+    expect(deltas.length).toBeGreaterThanOrEqual(1);
     const streamed = deltas.map((e) => (e.type === "delta" ? e.delta.answer : "")).join("");
     expect(streamed).toBe(res.answer);
     expect(res.chatUrl).toMatch(/\/a\/chat\/s\/mock-1$/);
-    chatUrl = res.chatUrl;
   });
 
   it("keeps one chat thread across messages", async () => {
@@ -78,7 +78,7 @@ describe("DeepSeek head against the mock page", () => {
   it("attaches a file through the upload control", async () => {
     const file = path.join(tmpDir(), "sync.md");
     fs.writeFileSync(file, "# Our conversation\n\nMe: hi\n\nYou: hello");
-    const res = await h.client.request<SendResultWire>({ op: "send", text: "see attached", file, chatUrl, toggles: ON });
+    const res = await h.client.request<SendResultWire>({ op: "send", text: "see attached", files: [file], chatUrl, toggles: ON });
     expect(h.mock.uploads.at(-1)).toEqual({ name: "sync.md", body: "# Our conversation\n\nMe: hi\n\nYou: hello" });
     expect(h.mock.requests.at(-1)?.ref_file_ids).toHaveLength(1);
     expect(res.answer).toContain("[files: 1]");

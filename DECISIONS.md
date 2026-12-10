@@ -151,3 +151,60 @@ so TypeScript 7 isn't usable yet), `typescript-eslint`, `eslint`, `@eslint/js`,
 - **Defaults kept:** `min_send_gap_s = 4` and `daily_soft_limit = 300` (open
   question in the spec). Four seconds is under the time a person takes to read
   a reply and type the next message; 300 a day is well above normal heavy use.
+
+## Claude head
+
+- **Flags verified with `claude --help` (Claude Code 2.1.341):** `--session-id <uuid>`,
+  `-r/--resume [id]`, `--fork-session` (with `--resume`). The sign-in check runs
+  `claude auth status --json` and reads only `loggedIn` and `authMethod`.
+  BERUNDA never opens Claude's credential or config files. `--version`, `--help`
+  and `auth status` are diagnostics; the Claude *head* is only ever launched
+  interactively, with `stdio: inherit`.
+- **Session file format (inspected, `.jsonl` only).** Each conversation record
+  (`type` user/assistant) carries `uuid`, `parentUuid`, `isSidechain`,
+  `sessionId`, `timestamp`, `cwd`, `version`, `userType`, `entrypoint`,
+  `message`. An assistant reply is split into one record per content block,
+  sharing `message.id`. Tool results are `user` records with `tool_result`
+  blocks plus a structured `toolUseResult` (Edit/Write: `structuredPatch` hunks;
+  Bash: `stdout`/`stderr`). Many other record types (mode, snapshots, titles,
+  request metadata) sit alongside and are ignored. The project folder is the
+  **real path** of the working directory with every non-alphanumeric character
+  turned into `-` (macOS `/var` → `/private/var` matters).
+- **Format detector.** Before every write: each user/assistant record must have
+  the envelope fields above with the right types, `message.role` must match, and
+  every content block type must be one BERUNDA knows; the recorded version
+  must be major `2`. On anything else, or when the last turn is an
+  unfinished tool call, BERUNDA uses message handoff for that switch. Before the
+  first switch (no file yet), the newest session file Claude wrote anywhere is
+  checked instead.
+- **Injected records** copy Claude Code's own envelope. Assistant records carry
+  the model of the session's last real reply (`<synthetic>` if there is none), a
+  `msg_berunda_…` id, `stop_reason: end_turn` and zero usage. **Verified live on
+  10 Dec 2026:** Claude Code 2.1.341 resumed a session file written entirely by
+  BERUNDA and continued its chain natively.
+- **No double import.** After injecting, the saved read offset moves to the new
+  end of the file, so BERUNDA never re-imports its own records. Claude's turns
+  are read from that offset when Claude exits.
+- **Refused resume → fallback.** If `claude --resume` exits non-zero within 8s
+  without writing anything, the session is treated as rejected and BERUNDA
+  starts a fresh message-handoff session for that switch.
+- **Message handoff** passes the delta as Claude's first prompt (`--session-id`,
+  later `--resume`). Above 6000 characters it's written to `.berunda/handoffs/`
+  and referenced with an `@file` mention, because Windows `cmd.exe` (which runs
+  `claude.cmd`) caps command lines at 8191 characters. That prompt is plumbing
+  and isn't imported back as a user turn.
+- **Action notes from imports.** Edit/MultiEdit/Write count `+`/`−` lines from
+  `structuredPatch` (a new file counts its lines). Bash gives `exit N`, from
+  "Exit code N" in the result, or 0/1 from `is_error`. Read, Grep/Glob, WebSearch
+  and WebFetch become read/search notes. Bookkeeping tools (TodoWrite,
+  ToolSearch, AskUserQuestion, plan mode, Skill) are skipped. Diffs and command
+  output go to `.berunda/details/` behind `detail_ref`. Thinking blocks,
+  sidechains (subagents) and Claude Code's own plumbing messages (slash-command
+  echoes, caveats, interrupts) are never imported.
+- **Forked summaries** run `claude --resume <id> --fork-session --session-id <new> "<request>"`
+  interactively. You see Claude write the summary and type `/exit`, and BERUNDA
+  reads the last reply from the fork's file. The request never enters the main
+  session or `session.jsonl`.
+- **`doctor --live` for Claude** opens Claude Code interactively with a one-line
+  test prompt in a new session. You type `/exit` after it replies, and the
+  reply is read from that session's file.
