@@ -29,10 +29,19 @@ export interface LaunchResult {
   durationMs: number;
 }
 
-/** Run the official claude binary in this terminal, handing it the keyboard and screen. */
+/** True when the binary is a Windows batch shim, which runs through cmd.exe (no line breaks in arguments). */
+export function isBatchShim(bin: string): boolean {
+  return /\.(cmd|bat)$/i.test(bin);
+}
+
+/**
+ * Run the official claude binary in this terminal, handing it the keyboard and
+ * screen. It runs in the resolved project path, the same one BERUNDA uses to
+ * find its session file.
+ */
 export function runClaude(bin: string, args: string[], cwd: string): Promise<number> {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { cwd, stdio: "inherit" });
+    const child = spawn(bin, args, { cwd: realCwd(cwd), stdio: "inherit" });
     // Ctrl+C belongs to Claude while it runs.
     const ignore = (): void => undefined;
     process.on("SIGINT", ignore);
@@ -207,7 +216,7 @@ export class ClaudeHead {
     const existing = this.state.claude_mode === "message" ? this.state.claude_session_id : null;
     const id = existing ?? crypto.randomUUID();
     let prompt = items.length ? renderClaudeFallbackPrompt(items) : "";
-    if (prompt.length > MAX_ARG_PROMPT) {
+    if (prompt.length > MAX_ARG_PROMPT || (isBatchShim(bin) && prompt.includes("\n"))) {
       const file = this.writeHandoffFile(prompt, "to-claude");
       const rel = path.relative(this.paths.root, file).split(path.sep).join("/");
       prompt = `Our conversation so far is in @${rel}. "Me" is me and "You" is you (your own earlier replies and actions). Read it and carry on from where it ends, without mentioning the file.`;

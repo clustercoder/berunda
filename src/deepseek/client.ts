@@ -107,7 +107,10 @@ export async function ensureDaemon(opts: { dataDir?: string; socket?: string; st
   if (opts.start === false) throw new BerundaError("daemon", "The BERUNDA daemon is not running", "(run `berunda` to start it)");
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const logFd = fs.openSync(path.join(dataDir, "daemon.log"), "a", 0o600);
-  const child = spawn(process.execPath, [cliEntry(), "__daemon"], {
+  // A single-file build has no cli.js on disk: the executable is the CLI.
+  const entry = cliEntry();
+  const args = fs.existsSync(entry) ? [entry, "__daemon"] : ["__daemon"];
+  const child = spawn(process.execPath, args, {
     detached: true,
     stdio: ["ignore", logFd, logFd],
     windowsHide: true,

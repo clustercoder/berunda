@@ -112,6 +112,40 @@ describe("round trip DeepSeek → Claude → DeepSeek (mock DeepSeek, stand-in c
     expect(session.plan("claude").deltaIds).toEqual([]);
   });
 
+  it("/detail sends the full diff behind an action note to DeepSeek", async () => {
+    const edit = session.transcript.all().find((t) => t.action?.kind === "edit");
+    expect(edit).toBeDefined();
+    const before = h.mock.requests.length;
+    await session.handle(`/detail ${edit?.id ?? 0}`);
+    const prompt = h.mock.requests[before]?.prompt ?? "";
+    expect(prompt).toContain("+added by claude");
+    expect(prompt).toContain("Edited notes.txt");
+    const logged = session.transcript.all().at(-2);
+    expect(logged?.text).toMatch(/^\[\/detail \d+\]/);
+    // Claude made that edit itself: the detail isn't carried back to it.
+    expect(logged?.seen_by).toEqual(["deepseek", "claude"]);
+  });
+
+  it("/attach uploads a project file to DeepSeek", async () => {
+    const before = h.mock.uploads.length;
+    await session.handle("/attach notes.txt What does this file say?");
+    expect(h.mock.uploads.slice(before).map((u) => u.name)).toEqual(["notes.txt"]);
+    expect(h.mock.requests.at(-1)?.prompt).toBe("What does this file say?");
+    expect(session.transcript.all().at(-2)?.text).toBe("What does this file say?\n[attached notes.txt]");
+  });
+
+  it("/status and /history report without sending anything", async () => {
+    const before = h.mock.requests.length;
+    await session.handle("/status");
+    await session.handle("/history 3");
+    await session.handle("/think off");
+    expect(session.state.think).toBe(false);
+    expect(session.prompt()).toBe("[deepseek · search] > ");
+    await session.handle("/think on");
+    expect(h.mock.requests.length).toBe(before);
+    expect(session.historyLines(2)).toHaveLength(2);
+  });
+
   it("falls back to message handoff when the session format isn't recognized", async () => {
     const file = sessionPath(project, session.state.claude_session_id ?? "");
     fs.appendFileSync(file, JSON.stringify({ type: "assistant", uuid: "z", parentUuid: null, isSidechain: false, sessionId: "s", timestamp: "t", cwd: project, version: "2.1.341", message: { role: "assistant", content: [{ type: "hologram" }] } }) + "\n");
