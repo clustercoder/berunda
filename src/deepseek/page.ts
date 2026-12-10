@@ -24,8 +24,8 @@ export interface SendOptions {
   onDelta?: (d: StreamDelta) => void;
   /** Called when a challenge or sign-in wall appears and we are waiting for the user. */
   onBlocked?: (reason: string) => void;
-  /** A file to attach before sending. */
-  file?: string;
+  /** Files to attach before sending. */
+  files?: string[];
 }
 
 export interface SendResult {
@@ -323,11 +323,11 @@ export class DeepSeekDriver {
     });
   }
 
-  async attach(file: string): Promise<void> {
+  async attach(files: string[]): Promise<void> {
     const page = this.current;
     const sel = this.cfg.deepseek.selectors;
     const input = await find(page, sel, "upload", { visible: false });
-    await input.setInputFiles(file);
+    await input.setInputFiles(files);
     // Wait until the page has finished uploading and Send becomes available.
     const deadline = Date.now() + 120_000;
     await sleep(500);
@@ -370,7 +370,7 @@ export class DeepSeekDriver {
     await this.waitUntilClear(opts.onBlocked);
     const page = this.current;
     const sel = this.cfg.deepseek.selectors;
-    if (opts.file) await this.attach(opts.file);
+    if (opts.files?.length) await this.attach(opts.files);
     const input = await find(page, sel, "input");
     await input.click();
     await input.fill("");

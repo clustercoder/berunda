@@ -19,7 +19,7 @@ export type Request =
   | { op: "open"; chatUrl: string | null }
   | { op: "status" }
   | { op: "toggles" }
-  | { op: "send"; text: string; file?: string; chatUrl: string | null; toggles: DesiredToggles }
+  | { op: "send"; text: string; files?: string[]; chatUrl: string | null; toggles: DesiredToggles }
   | { op: "show" }
   | { op: "login" }
   | { op: "newChat" }

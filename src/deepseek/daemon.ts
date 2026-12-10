@@ -256,7 +256,7 @@ export class Daemon {
           const res = await d.send(req.text, {
             onDelta: (delta) => emit({ type: "delta", delta }),
             onBlocked: (reason) => emit({ type: "blocked", reason }),
-            ...(req.file ? { file: req.file } : {}),
+            ...(req.files?.length ? { files: req.files } : {}),
           });
           sent = true;
           this.chatUrl = res.chatUrl;
