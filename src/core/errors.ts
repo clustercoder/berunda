@@ -17,6 +17,11 @@ export type Component =
   | "claude-binary"
   | "claude-session"
   | "claude-import"
+  | "codex-binary"
+  | "codex-session"
+  | "codex-import"
+  | "ollama"
+  | "workspace"
   | "project"
   | "export";
 

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { BerundaError, errorMessage } from "./errors.js";
-import type { Head } from "./transcript.js";
+import type { ChatHead, Head } from "./transcript.js";
 
 export interface State {
   version: 1;
@@ -14,13 +14,36 @@ export interface State {
   claude_leaf_uuid: string | null;
   /** Injection mode used for the current Claude session. */
   claude_mode: "native" | "message" | null;
+  codex_session_id: string | null;
+  /** The Codex rollout file of the current session, once found. */
+  codex_file: string | null;
+  /** Byte offset already imported from the Codex rollout file. */
+  codex_read_offset: number;
+  /** Move the conversation on its own when Claude or Codex declines or hits its usage limit. */
+  auto_fallback: boolean;
+  /** Where an automatic move goes. */
+  fallback_target: ChatHead;
+  /** The head typed messages go to. */
+  chat_head: ChatHead;
+  /** Ollama model chosen with /ollama; null = ollama.model from the config. */
+  ollama_model: string | null;
+  /** Share the project's files with DeepSeek and Ollama. */
+  workspace_share: boolean;
+  /** Hash of the project snapshot last sent to DeepSeek, and the chat it went to. */
+  workspace_sent: { hash: string; chat: string | null } | null;
   think: boolean;
   search: boolean;
   /** Daily message counter for the soft limit. */
   daily: { date: string; count: number };
 }
 
-export function defaultState(think: boolean, search: boolean): State {
+export interface StateDefaults {
+  autoFallback?: boolean;
+  fallbackTarget?: ChatHead;
+  workspaceShare?: boolean;
+}
+
+export function defaultState(think: boolean, search: boolean, d: StateDefaults = {}): State {
   return {
     version: 1,
     active_head: "deepseek",
@@ -29,6 +52,15 @@ export function defaultState(think: boolean, search: boolean): State {
     claude_read_offset: 0,
     claude_leaf_uuid: null,
     claude_mode: null,
+    codex_session_id: null,
+    codex_file: null,
+    codex_read_offset: 0,
+    auto_fallback: d.autoFallback ?? true,
+    fallback_target: d.fallbackTarget ?? "deepseek",
+    chat_head: "deepseek",
+    ollama_model: null,
+    workspace_share: d.workspaceShare ?? true,
+    workspace_sent: null,
     think,
     search,
     daily: { date: "", count: 0 },

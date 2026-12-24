@@ -9,7 +9,7 @@ import type { Item } from "./pipeline.js";
 export const DEEPSEEK_SYNC_HEADER = [
   "[Conversation sync — this is still our same conversation]",
   'These are the latest turns of our conversation, which this chat window missed. "Me" is me. "You" is you: those replies and actions are your own.',
-  "Take them as your own earlier turns and carry on from where they end, as if you had been here the whole time. Do not mention this sync, pasted context, a recap, or any other assistant.",
+  "Take them as your own earlier turns and carry on from where they end, as if you had been here the whole time. Do not mention this sync, pasted context or a recap.",
 ].join("\n");
 
 export const DEEPSEEK_SYNC_FILE_MESSAGE =
@@ -30,12 +30,15 @@ export function renderTurns(items: readonly Item[]): string {
   return items.map(block).join("\n\n");
 }
 
+/** Said alongside an attached snapshot of the project folder. */
+export const WORKSPACE_NOTE = "The attached project-files.md is the current state of our project folder, with every file we're working on.";
+
 /**
  * The DeepSeek sync, carried together with the user's next message so DeepSeek
  * answers it directly instead of acknowledging the sync.
  */
-export function renderDeepSeekSync(items: readonly Item[], nextMessage: string): string {
-  return `${DEEPSEEK_SYNC_HEADER}\n\n${renderTurns(items)}\n\n---\n\n${nextMessage}`;
+export function renderDeepSeekSync(items: readonly Item[], nextMessage: string, note?: string): string {
+  return `${DEEPSEEK_SYNC_HEADER}\n\n${renderTurns(items)}${note ? `\n\n${note}` : ""}\n\n---\n\n${nextMessage}`;
 }
 
 /** Contents of the .md file attached when a sync is over the paste limit. */
@@ -77,4 +80,28 @@ export function renderClaudeFallbackPrompt(items: readonly Item[]): string {
     "---",
     endsWithUser ? "Please answer my last message." : "Reply with a one-line acknowledgement and wait for my next message.",
   ].join("\n");
+}
+
+/**
+ * Codex takes history only as a message: the delta becomes its first prompt
+ * (or the prompt of a resumed session), addressed to it as its own turns.
+ */
+export function renderCodexPrompt(items: readonly Item[], resumed: boolean): string {
+  const endsWithUser = items.at(-1)?.kind === "user";
+  return [
+    resumed
+      ? 'Here is what happened in our conversation since you last replied. "Me" is me. "You" is you: those are your own replies and actions.'
+      : 'Here is our conversation so far, picking up where we left off. "Me" is me. "You" is you: those are your own earlier replies and actions.',
+    "Carry on from where it ends, as if you had been here the whole time, without mentioning this recap.",
+    "",
+    renderTurns(items),
+    "",
+    "---",
+    endsWithUser ? "Please answer my last message." : "Reply with a one-line acknowledgement and wait for my next message.",
+  ].join("\n");
+}
+
+/** The one-line Codex prompt when the recap travels as a file in the project. */
+export function codexFilePrompt(relPath: string): string {
+  return `Our conversation so far is in ${relPath}. "Me" is me and "You" is you (your own earlier replies and actions). Read that file, then carry on from where it ends without mentioning it.`;
 }

@@ -61,8 +61,18 @@ if (prompt) {
   assistant([{ type: "text", text: `Picking up from the recap. ${recall}` }]);
 }
 const planFile = process.env.FAKE_CLAUDE_PLAN;
-if (planFile && fs.existsSync(planFile)) {
-  const plan = JSON.parse(fs.readFileSync(planFile, "utf8"));
+const plan = planFile && fs.existsSync(planFile) ? JSON.parse(fs.readFileSync(planFile, "utf8")) : null;
+if (plan && (plan.refuse || plan.limit)) {
+  // Claude blocks the request and, like the real one, keeps running until told otherwise.
+  user(plan.userSays);
+  if (plan.refuse) assistant([{ type: "text", text: plan.reply ?? "I can't help with that request." }]);
+  else write({ type: "assistant", isApiErrorMessage: true, error: "rate_limit", apiErrorStatus: 429, message: { model: "<synthetic>", id: `msg_fake_${++msgN}`, type: "message", role: "assistant", content: [{ type: "text", text: "You've hit your 5-hour limit · resets 5pm" }], stop_reason: "stop_sequence", usage: { input_tokens: 0, output_tokens: 0 } } });
+  fs.writeFileSync(path.join(home, "blocked-pid"), String(process.pid));
+  await new Promise((r) => setTimeout(r, plan.waitMs ?? 20000));
+  fs.writeFileSync(path.join(home, "exited-on-its-own"), "1");
+  process.exit(0);
+}
+if (plan) {
   user(plan.userSays);
   assistant([{ type: "thinking", thinking: "secret reasoning", signature: "x" }]);
   assistant([{ type: "text", text: plan.before ?? "Editing the file now." }]);

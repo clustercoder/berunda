@@ -40,6 +40,54 @@ export interface Config {
   claude: {
     binary: string;
     injection: "native" | "message";
+    /** Switch to DeepSeek on its own when Claude declines a request or hits its usage limit. */
+    auto_fallback: boolean;
+    /** Extra regex (case-insensitive) for replies that count as Claude declining; "" = built-in rules only. */
+    refusal_pattern: string;
+    /** Also fall back when Claude Code reports a usage or rate limit. */
+    fallback_on_limit: boolean;
+  };
+  codex: {
+    binary: string;
+    /** Switch to the fallback head on its own when Codex declines a request or hits its usage limit. */
+    auto_fallback: boolean;
+    /** Extra regex (case-insensitive) for replies that count as Codex declining; "" = built-in rules only. */
+    refusal_pattern: string;
+    fallback_on_limit: boolean;
+  };
+  fallback: {
+    /** Where the conversation goes when Claude or Codex blocks a request: "deepseek" or "ollama". */
+    target: "deepseek" | "ollama";
+  };
+  ollama: {
+    /** Ollama server; "auto" = $OLLAMA_HOST or http://127.0.0.1:11434. */
+    host: string;
+    /** Model to chat with; "" = the first one installed. */
+    model: string;
+    /** Context window to ask for (num_ctx); history is trimmed to fit. */
+    context_tokens: number;
+    /** Ask thinking models to show their reasoning. */
+    think: boolean;
+    reply_timeout_s: number;
+  };
+  workspace: {
+    /** Send the project's files along when the conversation moves to DeepSeek or Ollama. */
+    share: boolean;
+    max_total_kb: number;
+    max_file_kb: number;
+    max_files: number;
+    /** Extra regex of project paths never shared; "" = built-in rules only. */
+    exclude: string;
+  };
+  ui: {
+    /** ASCII-art banner on start. */
+    banner: boolean;
+    /** Pinned header bar with the active head's badge (top-right corner). */
+    header: boolean;
+    /** Style Markdown in streamed replies. */
+    markdown: boolean;
+    /** Arrow-key menus instead of typed letters. */
+    menus: boolean;
   };
   handoff: {
     verbatim_max_tokens: number;
@@ -47,6 +95,8 @@ export interface Config {
     keep_last_turns: number;
     preview_min_tokens: number;
     rewrite_self_references: boolean;
+    /** Drop tool signatures ("Generated with …", AI co-author trailers) from carried-over replies. */
+    strip_signatures: boolean;
     dedupe_min_lines: number;
   };
 }
@@ -88,6 +138,38 @@ export const DEFAULT_CONFIG: Config = {
   claude: {
     binary: "auto",
     injection: "native",
+    auto_fallback: true,
+    refusal_pattern: "",
+    fallback_on_limit: true,
+  },
+  codex: {
+    binary: "auto",
+    auto_fallback: true,
+    refusal_pattern: "",
+    fallback_on_limit: true,
+  },
+  fallback: {
+    target: "deepseek",
+  },
+  ollama: {
+    host: "auto",
+    model: "",
+    context_tokens: 16384,
+    think: false,
+    reply_timeout_s: 600,
+  },
+  workspace: {
+    share: true,
+    max_total_kb: 512,
+    max_file_kb: 100,
+    max_files: 400,
+    exclude: "",
+  },
+  ui: {
+    banner: true,
+    header: true,
+    markdown: true,
+    menus: true,
   },
   handoff: {
     verbatim_max_tokens: 8000,
@@ -95,6 +177,7 @@ export const DEFAULT_CONFIG: Config = {
     keep_last_turns: 6,
     preview_min_tokens: 1500,
     rewrite_self_references: true,
+    strip_signatures: true,
     dedupe_min_lines: 8,
   },
 };
@@ -153,6 +236,25 @@ function validate(cfg: Config): Config {
   }
   if (cfg.handoff.verbatim_max_tokens > cfg.handoff.local_compact_max_tokens) {
     throw new BerundaError("config", "handoff.verbatim_max_tokens must not exceed handoff.local_compact_max_tokens", "handoff.verbatim_max_tokens");
+  }
+  for (const [key, value] of [
+    ["claude.refusal_pattern", cfg.claude.refusal_pattern],
+    ["codex.refusal_pattern", cfg.codex.refusal_pattern],
+    ["workspace.exclude", cfg.workspace.exclude],
+  ] as const) {
+    if (!value) continue;
+    try {
+      new RegExp(value, "i");
+    } catch (err) {
+      throw new BerundaError("config", `${key} is not a valid regular expression: ${errorMessage(err)}`, key);
+    }
+  }
+  const target = cfg.fallback.target;
+  if (target !== "deepseek" && target !== "ollama") {
+    throw new BerundaError("config", `fallback.target must be "deepseek" or "ollama", got "${String(target)}"`, "fallback.target");
+  }
+  if (cfg.ollama.host !== "auto" && !/^https?:\/\/[^\s/]+/.test(cfg.ollama.host)) {
+    throw new BerundaError("config", `ollama.host must be "auto" or a URL such as http://127.0.0.1:11434, got "${cfg.ollama.host}"`, "ollama.host");
   }
   for (const key of ["stream_url_pattern", "toggle_on_pattern"] as const) {
     try {

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { BerundaError, errorMessage } from "../core/errors.js";
 import type { ActionInfo, ActionKind, NewTurn } from "../core/transcript.js";
+import { apiErrorKind, textBlocks } from "./refusal.js";
 import { isObj, type Obj } from "./session.js";
 
 /** One imported item, in order: chat text or a tool action. */
@@ -47,7 +48,7 @@ function textOf(content: unknown): string {
 }
 
 /** User records that are Claude Code's own plumbing, not something the user said. */
-function isPlumbing(o: Obj, text: string): boolean {
+export function isPlumbing(o: Obj, text: string): boolean {
   if (o.isMeta === true || o.isCompactSummary === true || o.isVisibleInTranscriptOnly === true) return true;
   const t = text.trimStart();
   return (
@@ -208,6 +209,13 @@ export function importSession(file: string, offset: number, cwd: string): Import
     if (typeof o.uuid === "string") leafUuid = o.uuid;
     const msg = isObj(o.message) ? o.message : {};
     const ts = typeof o.timestamp === "string" ? o.timestamp : new Date().toISOString();
+    if (o.type === "assistant" && o.isApiErrorMessage === true) {
+      // Claude Code's own notices (limits, network errors) are not Claude's words. A
+      // Usage Policy block is kept, flagged, so it is never carried to another head.
+      lastAssistantMsgId = null;
+      if (apiErrorKind(o) === "refusal") turns.push({ role: "assistant", head: "claude", text: textBlocks(msg), seen_by: ["claude"], refusal: true, ts });
+      continue;
+    }
     if (o.type === "assistant") {
       const msgId = typeof msg.id === "string" ? msg.id : null;
       const blocks = Array.isArray(msg.content) ? msg.content : [];

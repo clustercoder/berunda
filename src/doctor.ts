@@ -10,6 +10,10 @@ import { ui } from "./ui/term.js";
 export interface DoctorHooks {
   /** Claude Code checks, supplied by the Claude head. */
   claude?: (live: boolean) => Promise<DoctorCheck[]>;
+  /** Codex checks. Codex is optional: a missing Codex is reported but doesn't stop the doctor. */
+  codex?: (live: boolean) => DoctorCheck[];
+  /** Ollama checks. Optional too: not running is reported and the doctor carries on. */
+  ollama?: (live: boolean) => Promise<{ optional: boolean; checks: DoctorCheck[] }>;
 }
 
 export function formatCheck(c: DoctorCheck): string {
@@ -73,6 +77,17 @@ export async function runDoctor(cfg: Config, cwd: string, live: boolean, hooks: 
   }
   if (hooks.claude) {
     for (const c of await hooks.claude(live)) if (!report(c)) return false;
+  }
+  if (hooks.codex) {
+    const checks = hooks.codex(live);
+    const missing = checks.length === 1 && checks[0]?.name === "Codex" && !checks[0].ok && /not found|Could not find/i.test(checks[0].detail);
+    if (missing) print(formatCheck({ name: "Codex", ok: true, detail: "not installed (optional; /codex needs it)" }));
+    else for (const c of checks) if (!report(c)) return false;
+  }
+  if (hooks.ollama) {
+    const r = await hooks.ollama(live);
+    for (const c of r.checks) if (r.optional) print(formatCheck(c));
+    else if (!report(c)) return false;
   }
   return report(projectCheck(cwd));
 }

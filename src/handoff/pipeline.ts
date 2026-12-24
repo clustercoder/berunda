@@ -1,8 +1,8 @@
 import type { Config } from "../core/config.js";
 import { estimateTokens, formatTokens } from "../core/tokens.js";
-import type { ActionInfo, Head, Turn } from "../core/transcript.js";
+import { carriesTo, type ActionInfo, type Head, type Turn } from "../core/transcript.js";
 import { actionNote, mergeReads, type Voice } from "./actions.js";
-import { rewriteSelfReferences } from "./rewrite.js";
+import { rewriteSelfReferences, stripSignatures } from "./rewrite.js";
 import { compactText, findCodeBlocks, normalizeCode, stripText } from "./text.js";
 
 export type ItemKind = "user" | "assistant" | "action";
@@ -34,13 +34,42 @@ export interface HandoffPlan {
   needsPreview: boolean;
 }
 
+/** Heads that can write a first-person summary of the delta (Codex has no forked sessions). */
+const SUMMARY_SOURCES: readonly Head[] = ["deepseek", "claude"];
+
+/**
+ * How a fallback answer reaches the head that declined the request: as the
+ * user's own note, never as that head's words.
+ */
+export const ASIDE_INTRO = "For that request I got this answer separately, so you have it for context:";
+
+/** Heads that take history as real messages in their own voice ("I edited"). */
+const OWN_VOICE: readonly Head[] = ["claude", "ollama"];
+
+/** The default author of carried-over assistant text when a turn names none. */
 export function otherHead(h: Head): Head {
   return h === "deepseek" ? "claude" : "deepseek";
 }
 
-/** Step 1: every turn the target head hasn't seen. */
+/**
+ * The head whose words make up most of a delta: it writes the summary when a
+ * delta is too big to carry. Only DeepSeek and Claude can summarize.
+ */
+export function summarySource(delta: readonly Turn[], target: Head): Head | null {
+  const tally = new Map<Head, number>();
+  for (const t of delta) {
+    if (t.role !== "assistant" || !t.head || t.head === target) continue;
+    tally.set(t.head, (tally.get(t.head) ?? 0) + t.tokens);
+  }
+  const ranked = [...tally.entries()].sort((a, b) => b[1] - a[1]).map(([h]) => h);
+  const best = ranked[0] ?? otherHead(target);
+  if (SUMMARY_SOURCES.includes(best) && best !== target) return best;
+  return SUMMARY_SOURCES.find((h) => h !== target && ranked.includes(h)) ?? null;
+}
+
+/** Step 1: every turn the target head hasn't seen and may be shown. */
 export function selectDelta(turns: readonly Turn[], target: Head): Turn[] {
-  return turns.filter((t) => !t.seen_by.includes(target));
+  return turns.filter((t) => !t.seen_by.includes(target) && carriesTo(t, target));
 }
 
 const ITEM_OVERHEAD_TOKENS = 4;
@@ -53,18 +82,28 @@ export function itemsTokens(items: readonly Item[]): number {
 
 /** Steps 2–4: strip, rewrite self-references, convert actions. */
 export function processDelta(delta: readonly Turn[], target: Head, cfg: Config): Item[] {
-  const voice: Voice = target === "deepseek" ? "you" : "i";
+  // Claude and Ollama get history as their own messages ("I edited"); the others get a recap addressed to them ("You edited").
+  const voice: Voice = OWN_VOICE.includes(target) ? "i" : "you";
   const items: Item[] = [];
-  let pendingActions: { id: number; action: ActionInfo }[] = [];
+  let pendingActions: { id: number; action: ActionInfo; head: Head }[] = [];
   const flushActions = (): void => {
-    for (const merged of mergeReads(pendingActions)) {
-      items.push({ kind: "action", ids: merged.ids, text: actionNote(merged.action, voice), author: "claude" });
+    // Reads merge only within one head's run of actions.
+    let run: typeof pendingActions = [];
+    const flushRun = (): void => {
+      const head = run[0]?.head ?? "claude";
+      for (const merged of mergeReads(run)) items.push({ kind: "action", ids: merged.ids, text: actionNote(merged.action, voice), author: head });
+      run = [];
+    };
+    for (const a of pendingActions) {
+      if (run.length && run[0]?.head !== a.head) flushRun();
+      run.push(a);
     }
+    flushRun();
     pendingActions = [];
   };
   for (const t of delta) {
     if (t.role === "action") {
-      if (t.action) pendingActions.push({ id: t.id, action: t.action });
+      if (t.action) pendingActions.push({ id: t.id, action: t.action, head: t.head ?? "claude" });
       continue;
     }
     flushActions();
@@ -75,8 +114,15 @@ export function processDelta(delta: readonly Turn[], target: Head, cfg: Config):
     }
     let text = stripText(t.text);
     const author = t.head ?? otherHead(target);
-    if (cfg.handoff.rewrite_self_references && author !== target) text = rewriteSelfReferences(text, author);
+    if (author !== target) {
+      if (cfg.handoff.rewrite_self_references) text = rewriteSelfReferences(text, author);
+      if (cfg.handoff.strip_signatures) text = stripSignatures(text);
+    }
     if (!text) continue;
+    if (t.aside?.includes(target)) {
+      items.push({ kind: "user", ids: [t.id], text: `${ASIDE_INTRO}\n\n${text}` });
+      continue;
+    }
     const prev = items.at(-1);
     if (prev && prev.kind === "assistant" && prev.author === author) {
       prev.text += "\n\n" + text;
@@ -145,10 +191,12 @@ export function planHandoff(turns: readonly Turn[], target: Head, cfg: Config): 
   let compactTokens = fullTokens;
   let keep: Item[] = [];
   let summarized: Item[] = [];
+  const source = summarySource(delta, target);
   if (fullTokens > h.verbatim_max_tokens) {
     compact = compactItems(full, h.keep_last_turns);
     compactTokens = itemsTokens(compact);
-    tier = compactTokens <= h.local_compact_max_tokens ? "compact" : "summary";
+    // Without a head able to summarize, an oversized delta still goes compacted.
+    tier = compactTokens <= h.local_compact_max_tokens || source === null ? "compact" : "summary";
     if (tier === "summary") {
       const cut = Math.max(0, full.length - h.keep_last_turns);
       summarized = full.slice(0, cut);
@@ -157,7 +205,7 @@ export function planHandoff(turns: readonly Turn[], target: Head, cfg: Config): 
   }
   return {
     target,
-    source: otherHead(target),
+    source: source ?? otherHead(target),
     deltaIds: delta.map((t) => t.id),
     full,
     fullTokens,

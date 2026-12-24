@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { spawn } from "cross-spawn";
+import { spawn, spawnSync } from "cross-spawn";
 import type { Config } from "../core/config.js";
 import { BerundaError, errorMessage } from "../core/errors.js";
 import type { ProjectPaths } from "../core/project.js";
@@ -10,7 +10,8 @@ import type { Transcript, Turn } from "../core/transcript.js";
 import { renderClaudeFallbackPrompt, renderClaudeMessages } from "../handoff/render.js";
 import type { Item } from "../handoff/pipeline.js";
 import { claudeVersion, findClaude } from "./binary.js";
-import { importSession, type ImportedTurn } from "./import.js";
+import { importSession, isPlumbing, type ImportedTurn } from "./import.js";
+import { ClaudeWatcher, type Block, type SessionWatcher } from "./refusal.js";
 import { claudeHome, realCwd, detectFormat, findSessionFile, injectMessages, isObj, majorOf, KNOWN_MAJOR, newestSessionSample, projectKey, readTail, sessionPath } from "./session.js";
 
 export type InjectionMode = "native" | "message";
@@ -27,6 +28,37 @@ export interface LaunchResult {
   code: number;
   imported: Turn[];
   durationMs: number;
+  /** Set when Claude blocked a request and BERUNDA closed it to fall back. */
+  block?: Block & { promptTurnId: number | null };
+}
+
+/** Undo terminal modes an interactive program may leave on when it is stopped from outside. */
+export function restoreTerminal(): void {
+  if (process.stdin.isTTY) {
+    try {
+      process.stdin.setRawMode(false);
+    } catch {
+      // not a raw-capable stream
+    }
+  }
+  if (process.stdout.isTTY) {
+    // reset colours, show cursor, bracketed paste off, mouse reporting off, pop the kitty keyboard mode
+    process.stdout.write("\x1b[0m\x1b[?25h\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[<u\r\n");
+  }
+}
+
+/** Stop a child and everything it started (a .cmd shim on Windows runs claude under cmd.exe). */
+function stopTree(child: ReturnType<typeof spawn>): void {
+  if (child.pid === undefined || child.exitCode !== null) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    return;
+  }
+  child.kill("SIGTERM");
+  const hard = setTimeout(() => {
+    if (child.exitCode === null) child.kill("SIGKILL");
+  }, 3000);
+  hard.unref();
 }
 
 /** True when the binary is a Windows batch shim, which runs through cmd.exe (no line breaks in arguments). */
@@ -39,21 +71,78 @@ export function isBatchShim(bin: string): boolean {
  * screen. It runs in the resolved project path, the same one BERUNDA uses to
  * find its session file.
  */
-export function runClaude(bin: string, args: string[], cwd: string): Promise<number> {
+export function runClaude(bin: string, args: string[], cwd: string, signal?: AbortSignal): Promise<number> {
+  return runInteractive(bin, args, cwd, { component: "claude-binary", configKey: "claude.binary", ...(signal ? { signal } : {}) });
+}
+
+/**
+ * Run an interactive program (claude, codex) in this terminal. When `signal`
+ * aborts, the program is stopped and the terminal restored.
+ */
+export function runInteractive(bin: string, args: string[], cwd: string, opts: { component: "claude-binary" | "codex-binary"; configKey: string; signal?: AbortSignal }): Promise<number> {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { cwd: realCwd(cwd), stdio: "inherit" });
-    // Ctrl+C belongs to Claude while it runs.
+    let stopped = false;
+    const onAbort = (): void => {
+      stopped = true;
+      stopTree(child);
+    };
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    // Ctrl+C belongs to the program while it runs.
     const ignore = (): void => undefined;
     process.on("SIGINT", ignore);
+    const done = (): void => {
+      process.off("SIGINT", ignore);
+      opts.signal?.removeEventListener("abort", onAbort);
+    };
     child.on("error", (err) => {
-      process.off("SIGINT", ignore);
-      reject(new BerundaError("claude-binary", `Cannot start ${bin}: ${err.message}`, "claude.binary"));
+      done();
+      reject(new BerundaError(opts.component, `Cannot start ${bin}: ${err.message}`, opts.configKey));
     });
-    child.on("exit", (code, signal) => {
-      process.off("SIGINT", ignore);
-      resolve(code ?? (signal ? 130 : 0));
+    child.on("exit", (code, sig) => {
+      done();
+      if (stopped) restoreTerminal();
+      resolve(code ?? (sig ? 130 : 0));
     });
   });
+}
+
+/**
+ * Run a head's program while a watcher follows its session file. When the
+ * watcher reports a block, the program is closed (after a moment for it to
+ * finish writing) and the block returned.
+ */
+export async function runWithWatcher(
+  bin: string,
+  args: string[],
+  cwd: string,
+  opts: { component: "claude-binary" | "codex-binary"; configKey: string },
+  makeWatcher: ((onBlock: (b: Block) => void) => SessionWatcher) | null,
+): Promise<{ code: number; block: Block | null }> {
+  if (!makeWatcher) return { code: await runInteractive(bin, args, cwd, opts), block: null };
+  const ctl = new AbortController();
+  let block: Block | null = null;
+  const watcher = makeWatcher((b) => {
+    block = b;
+    setTimeout(() => ctl.abort(), 600).unref();
+  });
+  watcher.start();
+  try {
+    const code = await runInteractive(bin, args, cwd, { ...opts, signal: ctl.signal });
+    return { code, block };
+  } finally {
+    watcher.stop();
+  }
+}
+
+/** Flag the assistant replies after a blocked request as a refusal (in place). */
+export function flagRefusal(turns: { role: string; text: string; refusal?: boolean }[], block: Block | undefined, same: (a: string, b: string) => boolean = (a, b) => a === b): void {
+  if (block?.kind !== "refusal") return;
+  let last = -1;
+  turns.forEach((t, i) => {
+    if (t.role === "user" && same(t.text, block.prompt)) last = i;
+  });
+  if (last !== -1) for (const t of turns.slice(last + 1)) if (t.role === "assistant") t.refusal = true;
 }
 
 function gitBranch(cwd: string): string | undefined {
@@ -117,11 +206,15 @@ export class ClaudeHead {
     return `details/${name}`;
   }
 
-  /** Import whatever Claude wrote since the saved offset. */
-  importNew(skipUserText?: string): Turn[] {
+  /**
+   * Import whatever Claude wrote since the saved offset. With `block`, the
+   * replies to the blocked request are flagged as a refusal.
+   */
+  importNew(skipUserText?: string, block?: Block): Turn[] {
     const file = this.sessionFile();
     if (!file || !fs.existsSync(file)) return [];
     const r = importSession(file, this.state.claude_read_offset, this.paths.root);
+    flagRefusal(r.turns, block);
     const out: Turn[] = [];
     for (const t of r.turns) {
       // The handoff prompt of message mode is plumbing, not something the user said.
@@ -141,6 +234,39 @@ export class ClaudeHead {
     const file = path.join(this.paths.handoffs, name);
     fs.writeFileSync(file, text, { mode: 0o600 });
     return file;
+  }
+
+  /**
+   * Run claude while following its session file. If Claude blocks a request
+   * and auto-fallback is on, Claude is closed and the block returned.
+   */
+  private async runWatched(bin: string, args: string[], fromOffset: number, ignorePrompt?: string): Promise<{ code: number; block: Block | null }> {
+    const extra = this.cfg.claude.refusal_pattern ? new RegExp(this.cfg.claude.refusal_pattern, "i") : undefined;
+    const make = this.autoFallback()
+      ? (onBlock: (b: Block) => void): SessionWatcher =>
+          new ClaudeWatcher(
+            () => this.sessionFile(),
+            fromOffset,
+            { onLimit: this.cfg.claude.fallback_on_limit, ...(extra ? { extra } : {}), ...(ignorePrompt ? { ignorePrompt } : {}) },
+            onBlock,
+            isPlumbing,
+          )
+      : null;
+    return runWithWatcher(bin, args, this.paths.root, { component: "claude-binary", configKey: "claude.binary" }, make);
+  }
+
+  /** Whether auto-fallback is on (config and the session's /auto toggle). */
+  autoFallback(): boolean {
+    return this.cfg.claude.auto_fallback && this.state.auto_fallback;
+  }
+
+  /** Finish a watched run: import, and tie a block to the imported request. */
+  private finish(code: number, started: number, block: Block | null, skipUserText?: string): LaunchResult {
+    const imported = this.importNew(skipUserText, block ?? undefined);
+    const durationMs = Date.now() - started;
+    if (!block) return { code, imported, durationMs };
+    const prompt = [...imported].reverse().find((t) => t.role === "user" && t.text === block.prompt);
+    return { code, imported, durationMs, block: { ...block, promptTurnId: prompt?.id ?? null } };
   }
 
   /**
@@ -176,8 +302,8 @@ export class ClaudeHead {
       this.state.claude_read_offset = 0;
       this.saveState();
       const started = Date.now();
-      const code = await runClaude(bin, ["--session-id", id], this.paths.root);
-      return { code, imported: this.importNew(), durationMs: Date.now() - started };
+      const run = await this.runWatched(bin, ["--session-id", id], 0);
+      return this.finish(run.code, started, run.block);
     }
     if (fresh && messages[0]?.role !== "user") {
       // A Claude conversation must open with a user turn.
@@ -197,7 +323,8 @@ export class ClaudeHead {
     if (res.leafUuid) this.state.claude_leaf_uuid = res.leafUuid;
     this.saveState();
     const started = Date.now();
-    const code = await runClaude(bin, ["--resume", id], this.paths.root);
+    const run = await this.runWatched(bin, ["--resume", id], res.endOffset);
+    const code = run.code;
     const durationMs = Date.now() - started;
     const sizeNow = fs.existsSync(file) ? fs.statSync(file).size : 0;
     // A resume Claude refused (unknown session, rejected history) exits at once with nothing written.
@@ -209,7 +336,7 @@ export class ClaudeHead {
     }
     this.transcript.markSeen("claude", deltaIds);
     notify(`claude: native session ${id.slice(0, 8)}… (${messages.length} turns injected)`);
-    return { code, imported: this.importNew(), durationMs };
+    return this.finish(code, started, run.block);
   }
 
   private async launchMessage(bin: string, items: Item[], deltaIds: number[]): Promise<LaunchResult> {
@@ -233,8 +360,8 @@ export class ClaudeHead {
       this.saveState();
     }
     const started = Date.now();
-    const code = await runClaude(bin, args, this.paths.root);
-    const durationMs = Date.now() - started;
+    const run = await this.runWatched(bin, args, existing ? offsetBefore : 0, prompt || undefined);
+    const code = run.code;
     const file = this.sessionFile();
     const wrote = file !== null && fs.existsSync(file) && fs.statSync(file).size > (existing ? offsetBefore : 0);
     if (!wrote) {
@@ -246,9 +373,8 @@ export class ClaudeHead {
       throw new BerundaError("claude-binary", `Claude exited (code ${code}) without starting the conversation`, "claude.binary", "Run `claude` once by hand to check it starts and is signed in.");
     }
     // The handoff prompt itself is plumbing: skip importing it as a user turn.
-    const imported = this.importNew(prompt || undefined);
     this.transcript.markSeen("claude", deltaIds);
-    return { code, imported, durationMs };
+    return this.finish(code, started, run.block, prompt || undefined);
   }
 
   /**

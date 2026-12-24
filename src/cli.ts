@@ -4,19 +4,34 @@ import { formatError } from "./core/errors.js";
 import { DaemonClient, ensureDaemon, stopDaemon } from "./deepseek/client.js";
 import type { DaemonEvent } from "./deepseek/protocol.js";
 import { runDoctor } from "./doctor.js";
+import { banner } from "./ui/banner.js";
 import { err, out, ui } from "./ui/term.js";
+import { PALETTE, fg, t } from "./ui/theme.js";
 import { VERSION } from "./version.js";
 
-const HELP = `berunda ${VERSION}: one chat, two heads (DeepSeek and Claude Code)
+const COMMANDS: [string, string][] = [
+  ["berunda", "Start or resume the session for this folder"],
+  ["berunda login", "Open Chrome to sign in to DeepSeek"],
+  ["berunda doctor [--live]", "Check every component and report what's broken"],
+  ["berunda new", "Start a fresh session in this folder"],
+  ["berunda export [file]", "Write the full transcript as Markdown"],
+  ["berunda stop", "Stop the background daemon and its Chrome window"],
+];
 
-Usage:
-  berunda                 Start or resume the session for this folder
-  berunda login           Open Chrome to sign in to DeepSeek
-  berunda doctor [--live] Check every component and report what's broken
-  berunda new             Start a fresh session in this folder
-  berunda export [file]   Write the full transcript as Markdown
-  berunda stop            Stop the background daemon and its Chrome window
-`;
+function help(): string {
+  if (!process.stdout.isTTY) {
+    return `berunda ${VERSION}: one chat, four heads (DeepSeek, Claude Code, Codex and a local model through Ollama)\n\nUsage:\n${COMMANDS.map(([c, d]) => `  ${c.padEnd(24)}${d}`).join("\n")}\n`;
+  }
+  const lines = [
+    ...banner(VERSION),
+    `  ${t.gold("Usage")}`,
+    ...COMMANDS.map(([c, d]) => `    ${fg(PALETTE.deepseek)(c.padEnd(26))}${d}`),
+    "",
+    `  ${t.gold("In the chat")}  ${fg(PALETTE.claude)("/claude")}  ${fg(PALETTE.codex)("/codex")}  ${fg(PALETTE.ollama)("/ollama")}  ${fg(PALETTE.gold)("/settings")}  ${fg(PALETTE.deepseek)("/status")}  ${fg(PALETTE.deepseek)("/help")}`,
+    "",
+  ];
+  return lines.join("\n");
+}
 
 async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
@@ -30,7 +45,7 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   if (cmd === "--help" || cmd === "-h" || cmd === "help") {
-    out(HELP);
+    out(help());
     return 0;
   }
   const cwd = process.cwd();
@@ -49,7 +64,9 @@ async function main(argv: string[]): Promise<number> {
       const live = rest.includes("--live");
       out(`berunda doctor${live ? " --live" : ""}`);
       const { claudeDoctor } = await import("./claude/doctor.js");
-      const ok = await runDoctor(config, cwd, live, { claude: (l) => claudeDoctor(config, cwd, l) }, out);
+      const { codexDoctor } = await import("./codex/doctor.js");
+      const { ollamaDoctor } = await import("./ollama/doctor.js");
+      const ok = await runDoctor(config, cwd, live, { claude: (l) => claudeDoctor(config, cwd, l), codex: (l) => codexDoctor(config, cwd, l), ollama: (l) => ollamaDoctor(config, l) }, out);
       out(ok ? ui.ok("All checks passed.") : ui.bad("Doctor stopped at the first failure above."));
       return ok ? 0 : 1;
     }

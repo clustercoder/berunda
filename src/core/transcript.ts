@@ -3,8 +3,12 @@ import path from "node:path";
 import { BerundaError, errorMessage } from "./errors.js";
 import { estimateTokens } from "./tokens.js";
 
-export type Head = "deepseek" | "claude";
-export const HEADS: readonly Head[] = ["deepseek", "claude"];
+export type Head = "deepseek" | "claude" | "codex" | "ollama";
+export const HEADS: readonly Head[] = ["deepseek", "claude", "codex", "ollama"];
+/** Heads that run as an interactive program in this terminal. */
+export type TerminalHead = "claude" | "codex";
+/** Heads you chat with at BERUNDA's own prompt. */
+export type ChatHead = "deepseek" | "ollama";
 export type Role = "user" | "assistant" | "action";
 export type ActionKind = "edit" | "write" | "run" | "read" | "search" | "other";
 
@@ -26,6 +30,16 @@ export interface Turn {
   action?: ActionInfo;
   detail_ref?: string;
   seen_by: Head[];
+  /** A reply in which the head declined the request. Never carried to another head. */
+  refusal?: boolean;
+  /** Heads this turn is never carried to. */
+  withhold?: Head[];
+  /**
+   * Heads that get this reply as something the user brings ("I got this answer
+   * separately"), never as their own words: a fallback answer to a request that
+   * head declined.
+   */
+  aside?: Head[];
   tokens: number;
   ts: string;
 }
@@ -51,11 +65,14 @@ export interface NewTurn {
   action?: ActionInfo;
   detail_ref?: string;
   seen_by?: Head[];
+  refusal?: boolean;
+  withhold?: Head[];
+  aside?: Head[];
   ts?: string;
 }
 
 function isHead(v: unknown): v is Head {
-  return v === "deepseek" || v === "claude";
+  return v === "deepseek" || v === "claude" || v === "codex" || v === "ollama";
 }
 
 function parseLine(raw: string): Line | undefined {
@@ -74,6 +91,12 @@ function parseLine(raw: string): Line | undefined {
     return v as TurnLine;
   }
   return undefined;
+}
+
+/** Whether a turn may ever be carried to `head` (refusals and withheld turns stay put). */
+export function carriesTo(t: Turn, head: Head): boolean {
+  if (t.refusal && t.head !== head) return false;
+  return !t.withhold?.includes(head);
 }
 
 export class Transcript {
@@ -172,6 +195,9 @@ export class Transcript {
       ...(input.action ? { action: input.action } : {}),
       ...(input.detail_ref ? { detail_ref: input.detail_ref } : {}),
       seen_by: [...new Set(input.seen_by ?? [])],
+      ...(input.refusal ? { refusal: true } : {}),
+      ...(input.withhold?.length ? { withhold: [...new Set(input.withhold)] } : {}),
+      ...(input.aside?.length ? { aside: [...new Set(input.aside)] } : {}),
       tokens: estimateTokens(input.text),
       ts: input.ts ?? new Date().toISOString(),
     };
@@ -200,7 +226,7 @@ export class Transcript {
   }
 
   unseenBy(head: Head): Turn[] {
-    return this.turns.filter((t) => !t.seen_by.includes(head));
+    return this.turns.filter((t) => !t.seen_by.includes(head) && carriesTo(t, head));
   }
 
   totalTokens(): number {

@@ -229,3 +229,174 @@ so TypeScript 7 isn't usable yet), `typescript-eslint`, `eslint`, `@eslint/js`,
   at runtime (`ERR_UNKNOWN_BUILTIN_MODULE: …/playwright-core/package.json`).
   Getting it to work would mean patching Playwright or shipping it beside the
   binary, which defeats the point of a single file. Not pursued.
+
+## Codex head
+
+- **Verified with Codex CLI 0.180.0 (24 Dec 2026).** `codex [PROMPT]` starts an
+  interactive session with a first prompt. `codex resume <id> [PROMPT]` continues one.
+  `codex login status` prints "Logged in using ChatGPT" (exit 0). BERUNDA reads only that
+  output and never opens `~/.codex/auth.json` or `config.toml`. There is no
+  `--session-id` flag: Codex picks the id, and BERUNDA finds the new rollout afterwards
+  by its `session_meta` (same real cwd, started after the launch,
+  `originator: "codex-tui"`). Sessions from `codex exec` and the Codex desktop app in
+  the same folder are skipped.
+- **Rollout format (inspected).** `~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`.
+  The first line is `session_meta` (~20 kB: it embeds the base instructions). Every finished
+  step is an `event_msg` with `type: "item_completed"` and an `item` of type
+  `UserMessage`, `AgentMessage` (`phase: commentary | final_answer`),
+  `CommandExecution` (`command: [shell, "-lc", script]`, `exit_code`,
+  `aggregated_output`, `parsed_cmd`) or `FileChange` (`changes` keyed by absolute path:
+  `add` with `content`, `update` with `unified_diff` and `move_path`). The import reads
+  those typed items. It falls back to `event_msg` `user_message` / `agent_message` for
+  rollouts that have no `item_completed`. A resumed session appends to the same file,
+  so a byte offset works as it does for Claude. Two scrubbed probe sessions are in
+  `test/fixtures/codex/` (made with `scripts/scrub-codex-rollout.mjs`).
+- **Message handoff only.** Codex 0.180 also keeps thread history in SQLite
+  (`thread_history_*.sqlite`, `history_mode: "paginated"`), and its rollout records
+  carry ordinals and history sequence numbers. Writing past turns into a rollout would be
+  guesswork that Codex might ignore or reject, so history goes to Codex as a message,
+  the same as Claude's message mode. Recaps over 6000 characters, or with line breaks
+  when `codex.cmd` runs through `cmd.exe`, go to `.berunda/handoffs/`, and the prompt asks
+  Codex to read that file (Codex has no `@file` argument).
+- **Voice.** Claude gets carried history as its own records, in the first person ("I
+  edited"). DeepSeek and Codex get a recap addressed to them ("You edited"). Action notes
+  now record which head made them, and reads only merge within one head's run.
+- **Summaries.** Codex has no forked sessions, so it can't write the summary-tier
+  summary. The summary source is the head with the most words in the delta that *can*
+  summarize (DeepSeek or Claude). With none, an oversized delta goes compacted.
+- **Doctor.** Codex is optional: when it isn't installed, `berunda doctor` says so and
+  carries on. `doctor --live` uses `codex exec -s read-only` with the pong prompt.
+
+## Auto-fallback (Claude → DeepSeek, later also Codex → DeepSeek or Ollama)
+
+- **What counts as a block.** (1) Claude Code's API error record for a Usage Policy
+  refusal (`isApiErrorMessage`, refusal wording, or `stop_reason: "refusal"`). (2) A
+  finished reply (`stop_reason` `end_turn`) to a user request, in a turn that used no
+  tools, whose opening sentence declines ("I can't help with…", "I won't write…",
+  "I need to decline…", "That's not something I can…"). (3) With
+  `claude.fallback_on_limit`, a usage or rate-limit notice (`error: "rate_limit"`, 429).
+  The patterns need a declining verb right after "I can't", so "I can't find the file"
+  doesn't count. `claude.refusal_pattern` adds a pattern of your own. Inspecting real
+  sessions showed that every assistant record carries its final `stop_reason`, so the
+  end of a reply is reliable. A 2.5 s quiet period covers records that have none.
+- **How.** While `claude` runs, a watcher polls its session file every 400 ms from the
+  offset BERUNDA injected up to. On a block it waits 600 ms (so Claude Code finishes its
+  write), then stops Claude with SIGTERM (SIGKILL after 3 s; `taskkill /T /F` on
+  Windows, where `claude.cmd` runs under `cmd.exe`). It then resets terminal modes
+  Claude may have left on (raw mode, hidden cursor, bracketed paste, mouse reporting,
+  the kitty keyboard mode). The import runs as usual, and the request is sent to
+  DeepSeek straight away with the sync of what DeepSeek missed. There's no preview
+  question: the tier's local treatment is used, never the summary that needs an
+  extra message. No notices print. The header badge animates from Claude to DeepSeek
+  and keeps "↩ auto" (or "↩ limit"). Off a terminal, one `[✶ claude → ◆ deepseek]`
+  line stands in for the badge.
+- **One message, on user input.** The request DeepSeek receives is the one the user
+  typed into Claude a moment before. It is still one message and is never retried. The
+  existing gap and daily limit apply.
+- **What is carried where.** The declining reply is flagged `refusal` and never
+  carried to another head, which would otherwise get it as its own words. The user's
+  request is logged once (imported from the head) and marked seen by the fallback head
+  when the send succeeds. After a *refusal*, the fallback answer is logged with
+  `aside: [<head that declined>]`. Every other head gets it as its own reply. The head
+  that declined gets it as a user message: "For that request I got this answer
+  separately, so you have it for context:" followed by the answer. It is never written
+  into that head's history as its own reply: that would forge a "yes" to a request it
+  declined. (A `fallback_injection` "impersonate" mode that rewrote Claude's refusal
+  record was tried in Dec 2026 and removed for that reason.) After a usage
+  *limit*, the answer is carried over as usual. Claude Code's and Codex's
+  own notices (limits, network errors) are not imported as their words at all.
+  (Before Dec 2026 the answer was `withhold`-en from Claude entirely; `aside` replaces
+  that so the work reaches it.)
+- **Switch.** `/auto on|off` per session (kept in `state.json`) covers both heads;
+  `claude.auto_fallback` and `codex.auto_fallback` turn each off for good.
+
+## Auto-fallback for Codex, and the fallback target
+
+- **Codex blocks.** `CodexWatcher` follows the rollout file (the new session's file is
+  found while Codex runs, by the same `findNewRollout` rule). A turn starts at a
+  `UserMessage` item. It is judged at `task_complete` (or after 2.5 s of quiet) with
+  the same decline patterns. Any tool item (`CommandExecution`, `FileChange`,
+  `WebSearch`, `McpToolCall`) means Codex worked, so it is never a refusal. Codex's
+  `error` events are classified by wording: policy, flagged or safety means refusal;
+  usage limit, rate limit or quota means limit. No real sample of either existed
+  locally, so that wording is inferred. The recap prompt is ignored as a request.
+- **Target.** `fallback.target` (default `deepseek`) and `/fallback` or `/settings`
+  (kept in `state.json`). If the target is Ollama and it isn't reachable or has no
+  model, DeepSeek takes over, so an automatic move never ends in an error.
+- **After the move**, typed messages go to the head that answered: the conversation
+  carries on there, as it does after a manual switch.
+
+## Ollama head
+
+- **HTTP on localhost, no keys.** `/api/version`, `/api/tags` and streamed `/api/chat`
+  (NDJSON) through Node's `fetch`, with no new dependency. The host is `ollama.host`,
+  or `$OLLAMA_HOST` (scheme added, `0.0.0.0` read as `127.0.0.1`), or
+  `http://127.0.0.1:11434`.
+- **A chat head, like DeepSeek.** It runs at BERUNDA's own prompt; `state.chat_head`
+  says where typed messages go. Exiting Claude or Codex returns to the chat head you
+  came from.
+- **Whole history, every message.** Ollama is stateless, so each message carries every
+  turn that may go to Ollama, as real `user`/`assistant` messages in the model's voice
+  (`I edited …`). The usual rewrites and signature stripping apply. Code dedupe doesn't:
+  its "same as turn N" references mean nothing without turn numbers. Messages are
+  dropped from the oldest end to fit 75 % of `ollama.context_tokens`, sent as `num_ctx`.
+  The rest is room for the reply. `seen_by` still records what Ollama got, for `/status`.
+- **Model.** `/ollama <name>` (prefix match), a menu when several are installed, else
+  `ollama.model`, else the first installed one.
+- **`/attach` and `/detail`** put the file's text inline, since Ollama takes no uploads.
+
+## Signatures
+
+- Besides the self-reference rewrites, `stripSignatures` drops, outside fenced code:
+  "Generated with/by …" lines naming a model or tool, `Co-Authored-By:` trailers naming
+  one, bare sign-off lines ("— Claude"), and the chat page's own AI disclaimers. It
+  applies only to text carried from one head to another (`handoff.strip_signatures`).
+  Code blocks are left alone so a commit template or a quoted log survives.
+- The DeepSeek sync header no longer says "or any other assistant", which itself hinted
+  at one.
+- Local models get the widest self-name pattern (Llama, Qwen, Mistral, Gemma, Phi,
+  DeepSeek, …), because one can claim to be any family.
+
+## Project files for DeepSeek and Ollama
+
+- **What.** `git ls-files -co --exclude-standard` (tracked plus untracked, not ignored)
+  when the folder is a repository, else a walk that skips dependency and build folders.
+  `.git`, `.berunda`, `node_modules` and the like are never included.
+- **Secrets never go.** Skipped by name: `.env*` (not `.env.example` and the like), key
+  and certificate files, `id_*` SSH keys, `.npmrc`, `.pypirc`, `.netrc`, `auth.json`,
+  `credentials*`, `secrets*`, service-account JSON, `terraform.tfvars`, and anything
+  under `.ssh`, `.aws`, `.gnupg`, `.docker`, `.kube`, `.codex` or `.claude`. Skipped by
+  content: any file holding a private-key block. Masked wherever they appear: AWS key
+  ids, GitHub, OpenAI and Anthropic-style, Slack, Google and GitLab tokens, and JWTs.
+  `workspace.exclude` adds a regex of your own. Binary files (by extension or a NUL
+  byte) are skipped too.
+- **Size.** At most `max_files` listed, `max_file_kb` per file, and `max_total_kb` in
+  all. What doesn't fit is named under "Not included".
+- **When, for DeepSeek.** As an attached `project-files.md`, when a sync carries turns
+  from Claude or Codex, or on an auto-fallback, and only if the snapshot's hash differs
+  from what this DeepSeek chat last got. A new chat always gets it again.
+  `/workspace send` attaches it now.
+- **For Ollama**, as a system message on every request, capped at 40 % of the context
+  window.
+- **On by default** (`workspace.share`), because it was asked for. `/workspace` shows
+  what would go and what was left out; `/workspace off` and `workspace.share = false`
+  stop it.
+
+## Terminal UI
+
+- **No new dependencies.** Node's `readline` plus ANSI sequences. picocolors still
+  decides whether colour is on (NO_COLOR, not a TTY). On top of that BERUNDA uses
+  truecolor when `COLORTERM` says so, xterm-256 otherwise, and 16 colours as a last resort.
+- **Pinned header.** A scroll region (`DECSTBM`, rows 2…N) keeps row 1 fixed. The header
+  is redrawn with save/restore cursor, so streaming output and readline are untouched.
+  It is re-applied on resize, given up (region reset, screen cleared) before `claude` or
+  `codex` takes the terminal, and taken again afterwards. `ui.header = false` turns it off.
+- **Everything fancy is TTY-only.** Off a terminal (pipes, tests, CI) the output is the
+  plain text it was, with the same prompt and wording, so scripts and the e2e tests see
+  no difference.
+- **Streaming Markdown** is styled chunk by chunk by a small state machine. Markers split
+  across chunks are held back until the next chunk decides them. A unit test checks that
+  the result is the same however the stream is chunked.
+- **Menus.** The handoff preview is an arrow-key menu in a terminal (readline is closed
+  while it runs, as it is for a head). Off a terminal it keeps the typed
+  `[f]ull · [c]ompact · [x] cancel`. Ctrl+C first clears the line, and twice quits.
