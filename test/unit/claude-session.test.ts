@@ -2,8 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { claudeCandidates, findClaude } from "../../src/claude/binary.js";
+import { ClaudeHead } from "../../src/claude/head.js";
 import { describeTool, importSession } from "../../src/claude/import.js";
 import { detectFormat, findLeaf, injectMessages, projectKey, sessionPath } from "../../src/claude/session.js";
+import { configWith } from "../../src/core/config.js";
+import { defaultState } from "../../src/core/state.js";
+import { Transcript } from "../../src/core/transcript.js";
+import { ensureProject } from "../../src/core/project.js";
 import { FIXTURES, tmpDir } from "../helpers.js";
 
 const SAMPLE = path.join(FIXTURES, "claude", "sample-session.jsonl");
@@ -86,6 +91,7 @@ describe("native injection", () => {
     expect(detectFormat(after).known).toBe(true);
     expect(res.endOffset).toBe(Buffer.byteLength(after));
     expect(findLeaf(after).uuid).toBe(res.leafUuid);
+    expect(importSession(f, res.endOffset, CWD).turns).toHaveLength(0);
   });
   it("creates a new session file", () => {
     const f = path.join(tmpDir(), "projects", "p", "new.jsonl");
@@ -105,6 +111,34 @@ describe("native injection", () => {
     const rec = { type: "assistant", uuid: "a1", parentUuid: null, isSidechain: false, sessionId: "s", timestamp: "t", cwd: "/", version: "2.1.0", message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }] } };
     fs.writeFileSync(f, JSON.stringify(rec) + "\n");
     expect(() => injectMessages({ file: f, sessionId: "s", cwd: "/", version: "2.1.0", messages: [{ role: "user", text: "x" }] })).toThrow(/tool call/);
+  });
+});
+
+describe("Claude refusal fallback injection availability", () => {
+  it("degrades to a note in message mode or when format detection rejects the session", () => {
+    const root = tmpDir("claude-fallback-project-");
+    const home = tmpDir("claude-fallback-home-");
+    const priorHome = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = home;
+    try {
+      const paths = ensureProject(root);
+      const state = { ...defaultState(false, false), claude_session_id: "fallback-session", claude_mode: "native" as const };
+      const session = sessionPath(root, state.claude_session_id);
+      fs.mkdirSync(path.dirname(session), { recursive: true });
+      fs.copyFileSync(SAMPLE, session);
+      const transcript = Transcript.open(path.join(tmpDir("claude-fallback-transcript-"), "session.jsonl"));
+      const messageMode = new ClaudeHead(configWith({ claude: { injection: "message" } }), paths, state, () => undefined, transcript);
+      expect(messageMode.injectFallbackReply("The fallback answer")).toEqual({ injected: false, reason: 'Claude is using message handoff (claude.injection = "message")' });
+
+      fs.writeFileSync(session, JSON.stringify({ type: "assistant", message: "unrecognized" }) + "\n");
+      const nativeMode = new ClaudeHead(configWith({}), paths, state, () => undefined, transcript);
+      const result = nativeMode.injectFallbackReply("The fallback answer");
+      expect(result.injected).toBe(false);
+      expect(result.injected ? "" : result.reason).toContain("session format not recognized");
+    } finally {
+      if (priorHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = priorHome;
+    }
   });
 });
 

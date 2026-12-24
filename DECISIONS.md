@@ -296,19 +296,26 @@ so TypeScript 7 isn't usable yet), `typescript-eslint`, `eslint`, `@eslint/js`,
 - **What is carried where.** The declining reply is flagged `refusal` and never
   carried to another head, which would otherwise get it as its own words. The user's
   request is logged once (imported from the head) and marked seen by the fallback head
-  when the send succeeds. After a *refusal*, the fallback answer is logged with
-  `aside: [<head that declined>]`. Every other head gets it as its own reply. The head
-  that declined gets it as a user message: "For that request I got this answer
-  separately, so you have it for context:" followed by the answer. It is never written
-  into that head's history as its own reply: that would forge a "yes" to a request it
-  declined. (A `fallback_injection` "impersonate" mode that rewrote Claude's refusal
-  record was tried in Dec 2026 and removed for that reason.) After a usage
-  *limit*, the answer is carried over as usual. Claude Code's and Codex's
+  when the send succeeds. **Superseded 2026-12-24:** after a *refusal*, the fallback
+  answer was logged with `aside: [<head that declined>]` and shown to the declining
+  head as a user note. That decision avoided writing the answer as the head's own
+  words. The amended brief replaces it with an append after the intact refusal record.
+  After a usage *limit*, the answer is carried over as usual. Claude Code's and Codex's
   own notices (limits, network errors) are not imported as their words at all.
-  (Before Dec 2026 the answer was `withhold`-en from Claude entirely; `aside` replaces
-  that so the work reaches it.)
 - **Switch.** `/auto on|off` per session (kept in `state.json`) covers both heads;
   `claude.auto_fallback` and `codex.auto_fallback` turn each off for good.
+
+- **2026-12-24 — Claude refusal fallback injection.** After a Claude refusal,
+  keep the refusal record intact and append the fallback answer as the next Claude
+  assistant record with the existing strict native session writer. Default
+  `claude.fallback_injection` to `true`; require a recognized native session and
+  advance `claude_read_offset` past the appended record. This makes the answer the
+  operative last assistant turn on resume and prevents it from being imported twice.
+  If injection is disabled, the session is missing, the mode is message handoff, or
+  format detection rejects it, preserve the current `aside` user-note behavior for
+  that turn and report the reason. Codex remains a user note because it has no
+  writable session file. A usage-limit answer already follows the ordinary carry
+  path, so do not inject or log it twice.
 
 ## Auto-fallback for Codex, and the fallback target
 

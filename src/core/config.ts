@@ -40,6 +40,8 @@ export interface Config {
   claude: {
     binary: string;
     injection: "native" | "message";
+    /** Append a refusal fallback answer to Claude's native session as its settled reply. */
+    fallback_injection: boolean;
     /** Switch to DeepSeek on its own when Claude declines a request or hits its usage limit. */
     auto_fallback: boolean;
     /** Extra regex (case-insensitive) for replies that count as Claude declining; "" = built-in rules only. */
@@ -138,6 +140,7 @@ export const DEFAULT_CONFIG: Config = {
   claude: {
     binary: "auto",
     injection: "native",
+    fallback_injection: true,
     auto_fallback: true,
     refusal_pattern: "",
     fallback_on_limit: true,
@@ -233,6 +236,9 @@ function validate(cfg: Config): Config {
   const inj = cfg.claude.injection;
   if (inj !== "native" && inj !== "message") {
     throw new BerundaError("config", `claude.injection must be "native" or "message", got "${String(inj)}"`, "claude.injection");
+  }
+  if (typeof cfg.claude.fallback_injection !== "boolean") {
+    throw new BerundaError("config", 'claude.fallback_injection must be true or false', "claude.fallback_injection");
   }
   if (cfg.handoff.verbatim_max_tokens > cfg.handoff.local_compact_max_tokens) {
     throw new BerundaError("config", "handoff.verbatim_max_tokens must not exceed handoff.local_compact_max_tokens", "handoff.verbatim_max_tokens");

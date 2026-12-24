@@ -32,6 +32,8 @@ export interface LaunchResult {
   block?: Block & { promptTurnId: number | null };
 }
 
+export type FallbackInjectionResult = { injected: true } | { injected: false; reason: string };
+
 /** Undo terminal modes an interactive program may leave on when it is stopped from outside. */
 export function restoreTerminal(): void {
   if (process.stdin.isTTY) {
@@ -181,6 +183,34 @@ export class ClaudeHead {
     const id = this.state.claude_session_id;
     if (!id) return null;
     return findSessionFile(this.paths.root, id) ?? sessionPath(this.paths.root, id);
+  }
+
+  /** Append a refusal fallback answer as Claude's next settled assistant turn. */
+  injectFallbackReply(answer: string): FallbackInjectionResult {
+    if (!this.cfg.claude.fallback_injection) return { injected: false, reason: 'claude.fallback_injection = "false"' };
+    if (this.cfg.claude.injection === "message" || this.state.claude_mode !== "native") {
+      return { injected: false, reason: 'Claude is using message handoff (claude.injection = "message")' };
+    }
+    const file = this.sessionFile();
+    if (!file || !fs.existsSync(file)) return { injected: false, reason: "Claude session file is unavailable" };
+    const report = detectFormat(readTail(file));
+    if (!report.known) return { injected: false, reason: `session format not recognized: ${report.reason}` };
+    try {
+      const result = injectMessages({
+        file,
+        sessionId: this.state.claude_session_id ?? "",
+        cwd: realCwd(this.paths.root),
+        version: this.claudeVersion(),
+        messages: [{ role: "assistant", text: answer }],
+        ...(gitBranch(this.paths.root) ? { gitBranch: gitBranch(this.paths.root) } : {}),
+      });
+      this.state.claude_read_offset = result.endOffset;
+      if (result.leafUuid) this.state.claude_leaf_uuid = result.leafUuid;
+      this.saveState();
+      return { injected: true };
+    } catch (err) {
+      return { injected: false, reason: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   /** Decide, on every switch, whether native injection is safe. */

@@ -77,6 +77,8 @@ interface SendOpts {
   existingTurnId?: number;
   /** Heads that get the reply only as the user's note (the head that declined the request). */
   aside?: Head[];
+  /** Try to settle a Claude refusal with the fallback answer before logging it. */
+  injectFallbackReply?: (answer: string) => boolean;
   /** Attach the project snapshot even if it was already sent. */
   workspace?: boolean;
 }
@@ -475,7 +477,8 @@ export class Session {
     // Delivery succeeded: only now mark the sync as seen and log the turns.
     this.transcript.markSeen("deepseek", deltaIds);
     if (logText !== null) this.transcript.append({ role: "user", text: logText, seen_by: opts.seenBy ?? ["deepseek"] });
-    const reply = this.transcript.append({ role: "assistant", head: "deepseek", text: res.answer, seen_by: ["deepseek"], ...(opts.aside?.length ? { aside: opts.aside } : {}) });
+    const injected = opts.injectFallbackReply?.(res.answer) ?? false;
+    const reply = this.transcript.append({ role: "assistant", head: "deepseek", text: res.answer, seen_by: injected ? ["deepseek", "claude"] : ["deepseek"], ...(!injected && opts.aside?.length ? { aside: opts.aside } : {}) });
     if (res.reasoning) fs.appendFileSync(this.paths.reasoning, JSON.stringify({ turn: reply.id, text: res.reasoning }) + "\n", { mode: 0o600 });
     this.afterSend(res, opts.auto === true);
     this.prebuild();
@@ -525,7 +528,8 @@ export class Session {
     this.stats("ollama", started, res.answer, ` · ${model} · local`);
     this.transcript.markSeen("ollama", existing === undefined ? req.ids : [...req.ids, existing]);
     if (existing === undefined) this.transcript.append({ role: "user", text: opts.logText ?? text, seen_by: opts.seenBy ?? ["ollama"] });
-    const reply = this.transcript.append({ role: "assistant", head: "ollama", text: res.answer, seen_by: ["ollama"], ...(opts.aside?.length ? { aside: opts.aside } : {}) });
+    const injected = opts.injectFallbackReply?.(res.answer) ?? false;
+    const reply = this.transcript.append({ role: "assistant", head: "ollama", text: res.answer, seen_by: injected ? ["ollama", "claude"] : ["ollama"], ...(!injected && opts.aside?.length ? { aside: opts.aside } : {}) });
     if (res.reasoning) fs.appendFileSync(this.paths.reasoning, JSON.stringify({ turn: reply.id, text: res.reasoning }) + "\n", { mode: 0o600 });
     this.prebuild();
   }
@@ -605,8 +609,8 @@ export class Session {
   /**
    * Claude or Codex blocked a request: carry on with the fallback head
    * (DeepSeek or the local model), quietly. The corner badge switching heads
-   * is the only sign. After a refusal, the answer reaches the head that
-   * declined only as the user's own note, never as that head's words.
+   * is the only sign. A Claude refusal answer is appended to Claude's native
+   * session when its format is recognized; other cases use an aside note.
    */
   private async fallback(from: TerminalHead, block: Block, promptTurnId: number): Promise<void> {
     let to: ChatHead = this.state.fallback_target;
@@ -623,7 +627,22 @@ export class Session {
     this.save();
     out(`${this.fancy ? t.muted("you ›") : ">"} ${block.prompt}`);
     out("");
-    const opts: SendOpts = { auto: true, existingTurnId: promptTurnId, ...(block.kind === "refusal" ? { aside: [from] } : {}) };
+    const opts: SendOpts = { auto: true, existingTurnId: promptTurnId };
+    if (block.kind === "refusal") {
+      if (from === "claude") {
+        opts.aside = [from];
+        opts.injectFallbackReply = (answer) => {
+          const result = this.claude.injectFallbackReply(answer);
+          if (result.injected) {
+            opts.aside = undefined;
+            this.screen.transition(from, to, "↩ auto · Claude reply saved");
+            return true;
+          }
+          this.note(`claude: fallback answer kept as a user note (${result.reason})`);
+          return false;
+        };
+      } else opts.aside = [from];
+    }
     if (to === "ollama") await this.sendToOllama(block.prompt, opts);
     else await this.sendToDeepSeek(block.prompt, opts);
   }

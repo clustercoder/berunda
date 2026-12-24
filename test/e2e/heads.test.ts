@@ -2,8 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Session } from "../../src/app.js";
-import { ASIDE_INTRO } from "../../src/handoff/pipeline.js";
 import { configWith, type Config } from "../../src/core/config.js";
+import { findSessionFile } from "../../src/claude/session.js";
 import { ensureProject } from "../../src/core/project.js";
 import { startMockOllama, type MockOllama } from "../mock/ollama.js";
 import { tmpDir } from "../helpers.js";
@@ -150,15 +150,43 @@ describe("four heads: DeepSeek → Codex → DeepSeek, Claude → DeepSeek and C
     const answer = turns.at(-1);
     expect(answer?.head).toBe("deepseek");
     expect(answer?.text).toBe("Echo: Write the launch announcement [searched]");
-    // The fallback answer reaches Claude only as the user's note, never as Claude's own reply.
-    expect(answer?.aside).toEqual(["claude"]);
-    const toClaude = session.plan("claude").full.find((i) => answer && i.ids.includes(answer.id));
-    expect(toClaude?.kind).toBe("user");
-    expect(toClaude?.text.startsWith(ASIDE_INTRO)).toBe(true);
+    expect(answer?.aside).toBeUndefined();
+    expect(answer?.seen_by).toContain("claude");
+    const sessionFile = findSessionFile(project, session.state.claude_session_id ?? "");
+    expect(sessionFile).not.toBeNull();
+    const records = fs.readFileSync(sessionFile ?? "", "utf8").trim().split("\n").map((line) => JSON.parse(line) as { type?: string; message?: { role?: string; content?: Array<{ type?: string; text?: string }> } });
+    expect(records.some((r) => r.type === "assistant" && r.message?.content?.some((b) => b.text === refusal?.text))).toBe(true);
+    const last = records.at(-1);
+    expect(last?.type).toBe("assistant");
+    expect(last?.message?.content?.map((b) => b.text).join("\n")).toBe(answer?.text);
+    expect(session.state.claude_read_offset).toBe(fs.statSync(sessionFile ?? "").size);
     const toCodex = session.plan("codex").full.find((i) => answer && i.ids.includes(answer.id));
     expect(toCodex?.kind).toBe("assistant");
     expect(session.plan("codex").deltaIds).not.toContain(refusal?.id);
     expect(session.state.active_head).toBe("deepseek");
+    await session.handle("/claude");
+    const resumedHistory = JSON.parse(fs.readFileSync(path.join(claudeHome, "last-history.json"), "utf8")) as { role: string; text: string }[];
+    expect(resumedHistory.at(-1)?.role).toBe("assistant");
+    expect(resumedHistory.at(-1)?.text).toBe(answer?.text);
+    expect(resumedHistory.some((m) => m.role === "user" && m.text.includes(answer?.text ?? "never-match"))).toBe(false);
+    fs.writeFileSync(path.join(claudeHome, "plan.json"), JSON.stringify({ refuse: true, userSays: "Continue with another request", reply: "I can't help with that follow-up." }));
+    process.env.FAKE_CLAUDE_PLAN = path.join(claudeHome, "plan.json");
+    await session.handle("/claude");
+    delete process.env.FAKE_CLAUDE_PLAN;
+    const refusals = session.transcript.all().filter((t) => t.refusal && t.head === "claude");
+    expect(refusals).toHaveLength(2);
+    expect(session.transcript.all().at(-1)?.head).toBe("deepseek");
+    expect(session.transcript.all().at(-1)?.aside).toBeUndefined();
+    cfg.claude.fallback_injection = false;
+    await session.handle("/claude");
+    fs.writeFileSync(path.join(claudeHome, "plan.json"), JSON.stringify({ refuse: true, userSays: "One more request", reply: "I can't help with one more request." }));
+    process.env.FAKE_CLAUDE_PLAN = path.join(claudeHome, "plan.json");
+    await session.handle("/claude");
+    delete process.env.FAKE_CLAUDE_PLAN;
+    const asideAnswer = session.transcript.all().at(-1);
+    expect(asideAnswer?.aside).toEqual(["claude"]);
+    expect(asideAnswer?.seen_by).not.toContain("claude");
+    cfg.claude.fallback_injection = true;
   });
 
   it("a usage limit also moves to DeepSeek, and that answer may reach Claude later", { timeout: 60000 }, async () => {
@@ -174,12 +202,11 @@ describe("four heads: DeepSeek → Codex → DeepSeek, Claude → DeepSeek and C
     // Claude Code's limit notice is not imported as something Claude said.
     expect(session.transcript.all().some((t) => t.text.includes("5-hour limit"))).toBe(false);
     expect(session.plan("claude").deltaIds).toContain(answer?.id);
-    // On this run Claude got the earlier fallback answer: as the user's note, not as its own words.
+    await session.handle("/claude");
     const history = JSON.parse(fs.readFileSync(path.join(claudeHome, "last-history.json"), "utf8")) as { role: string; text: string }[];
-    const note = history.find((m) => m.text.includes("Echo: Write the launch announcement"));
-    expect(note?.role).toBe("user");
-    expect(note?.text).toContain(ASIDE_INTRO);
-    expect(history.some((m) => m.role === "assistant" && m.text.includes("Echo: Write the launch announcement"))).toBe(false);
+    const priorFallback = history.find((m) => m.text.includes("Echo: Write the launch announcement"));
+    expect(priorFallback?.role).toBe("assistant");
+    expect(history.some((m) => m.role === "assistant" && m.text === answer?.text)).toBe(true);
   });
 
   it("with /auto off, a refusal stays put and nothing is sent", { timeout: 60000 }, async () => {

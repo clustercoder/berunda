@@ -80,11 +80,13 @@ badge sits in its top-right corner.
   (`/fallback ollama`, or `/settings`). You do nothing. The badge in the
   top-right corner sliding from **CLAUDE CODE** to **DEEPSEEK** (with "↩ auto")
   is the only sign. If Ollama is chosen but not running, DeepSeek takes it.
-  The refusal is never shown to another head. After a refusal, the answer
-  reaches the head that declined as your note ("For that request I got this
-  answer separately…"), so nothing is lost when you switch back, but it is
-  never written into that head's history as its own reply. After a usage
-  limit, it is carried over as usual. Turn this off with `/auto off`.
+  The refusal is never shown to another head. After a Claude refusal, the
+  fallback answer is appended to Claude's native session as Claude's own
+  assistant reply (`claude.fallback_injection = true` by default), so a later
+  resume continues from it. If native injection is disabled or the session
+  format is not recognized, BERUNDA keeps it as a user note. Codex keeps the
+  answer as a user note because it has no session file to write. After a usage
+  limit, the answer is carried over as usual. Turn this off with `/auto off`.
 - **The real page, the real binary.** BERUNDA drives chat.deepseek.com in your
   installed Chrome with a dedicated profile, and never calls DeepSeek's API
   itself. On the Claude side it only ever launches the official `claude`
@@ -202,6 +204,7 @@ profile_dir = "auto"
 [claude]
 binary = "auto"             # finds claude / claude.cmd
 injection = "native"        # native | message
+fallback_injection = true   # append refusal fallback answers to Claude's native session
 auto_fallback = true        # Claude declines → the fallback head answers, on its own
 fallback_on_limit = true    # also when Claude Code hits a usage limit
 refusal_pattern = ""        # extra regex for replies that count as declining
