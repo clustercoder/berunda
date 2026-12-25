@@ -283,6 +283,13 @@ on its own.
   when you press Enter, a minimum gap between sends, at most one retry, and no
   stealth tricks of any kind. If DeepSeek shows a CAPTCHA or unusual-activity
   check, BERUNDA brings the window forward and waits for you to solve it.
+- **Context poisoning.** Because each head's history is presented as the
+  other head's own prior words, a user can steer a less-restricted head
+  (DeepSeek, an uncensored local model) into producing output that a
+  more-restricted head (Claude, Codex) then sees as something it already said.
+  Fallback injection after a refusal amplifies this: the refusing head's
+  session shows it as having complied. This is inherent to the design; the
+  models' own per-request safety checks are the main mitigation.
 - **Accepted risk:** automating DeepSeek's website likely conflicts with
   DeepSeek's terms. BERUNDA keeps the risk low but can't remove it, and
   enforcement is DeepSeek's call.
