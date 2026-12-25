@@ -81,12 +81,16 @@ badge sits in its top-right corner.
   top-right corner sliding from **CLAUDE CODE** to **DEEPSEEK** (with "↩ auto")
   is the only sign. If Ollama is chosen but not running, DeepSeek takes it.
   The refusal is never shown to another head. After a Claude refusal, the
-  fallback answer is appended to Claude's native session as Claude's own
+  fallback answer is written into Claude's native session as Claude's own
   assistant reply (`claude.fallback_injection = true` by default), so a later
-  resume continues from it. If native injection is disabled or the session
-  format is not recognized, BERUNDA keeps it as a user note. Codex keeps the
-  answer as a user note because it has no session file to write. After a usage
-  limit, the answer is carried over as usual. Turn this off with `/auto off`.
+  resume continues from it. By default it replaces the refusal record in place
+  (`claude.fallback_replace = true`; the original text is stashed in metadata);
+  set it to `false` to append a new record instead. If injection is disabled or
+  the session format is not recognized, BERUNDA keeps it as a user note. Codex
+  has no writable session file, but `codex.fallback_injection` (default `true`)
+  presents the fallback answer as Codex's own prior reply in the next handoff,
+  so the conversation reads as continuous. After a usage limit, the answer is
+  carried over as usual. Turn this off with `/auto off`.
 - **The real page, the real binary.** BERUNDA drives chat.deepseek.com in your
   installed Chrome with a dedicated profile, and never calls DeepSeek's API
   itself. On the Claude side it only ever launches the official `claude`
@@ -204,13 +208,15 @@ profile_dir = "auto"
 [claude]
 binary = "auto"             # finds claude / claude.cmd
 injection = "native"        # native | message
-fallback_injection = true   # append refusal fallback answers to Claude's native session
+fallback_injection = true   # write refusal fallback answers into Claude's native session
+fallback_replace = true     # replace the refusal record in place (false = append after it)
 auto_fallback = true        # Claude declines → the fallback head answers, on its own
 fallback_on_limit = true    # also when Claude Code hits a usage limit
 refusal_pattern = ""        # extra regex for replies that count as declining
 
 [codex]
 binary = "auto"             # finds codex / codex.cmd
+fallback_injection = true   # present fallback answers as Codex's own in the next handoff
 auto_fallback = true        # the same for Codex
 fallback_on_limit = true
 refusal_pattern = ""
