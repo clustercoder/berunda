@@ -27,7 +27,14 @@ In a terminal, BERUNDA pins a header bar to the top row. The active head's
 badge sits in its top-right corner.
 
 <p align="center">
-  <img src="assets/terminal-preview.svg" alt="BERUNDA terminal interface showing a session that moves between DeepSeek, Claude Code and Ollama" width="720">
+  <img src="assets/screen-start.png" alt="BERUNDA starting in a project: banner, session card, a DeepSeek reply with its reasoning, then /claude handing the conversation to Claude Code" width="760">
+</p>
+
+Back from Claude Code, DeepSeek gets what Claude did with your next message,
+and `/ollama` moves the same conversation to a local model:
+
+<p align="center">
+  <img src="assets/screen-heads.png" alt="Returning from Claude Code to DeepSeek, then switching to a local Ollama model" width="760">
 </p>
 
 ## How it works
@@ -95,6 +102,8 @@ badge sits in its top-right corner.
   presents the fallback answer as Codex's own prior reply in the next handoff,
   so the conversation reads as continuous. After a usage limit, the answer is
   carried over as usual. Turn this off with `/auto off`.
+
+  <img src="assets/screen-fallback.png" alt="After Claude Code hit its usage limit, DeepSeek answers the same request; the header badge reads ↩ limit" width="640">
 - **The real page, the real binary.** BERUNDA drives chat.deepseek.com in your
   installed Chrome with a dedicated profile, and never calls DeepSeek's API
   itself. On the Claude side it only ever launches the official `claude`
@@ -126,6 +135,24 @@ npm install -g ./berunda-0.1.0.tgz
 
 This works the same on **Windows** (PowerShell or cmd), **macOS** and **Linux**.
 On Windows, npm creates `berunda.cmd` on your PATH.
+
+### Updating
+
+There's no need to uninstall first: installing the new tarball replaces the
+old one. Your transcripts, `berunda.toml` and the DeepSeek sign-in are kept.
+
+```sh
+cd berunda
+git pull
+npm ci
+npm run build
+npm pack
+berunda stop      # closes the old background daemon and its Chrome window
+npm install -g ./berunda-0.1.0.tgz
+```
+
+If you skip `berunda stop`, the next `berunda` notices the daemon is from an
+older build and replaces it. To remove BERUNDA, run `npm uninstall -g berunda`.
 
 ### Optional single-file binaries
 
