@@ -113,7 +113,8 @@ class ReplyView {
       if (this.showReasoning) {
         if (!this.inReasoning) process.stdout.write(gutter);
         this.inReasoning = true;
-        process.stdout.write(this.dimmed(d.reasoning.replace(/\n/g, `\n${gutter}`)));
+        // Dim each line on its own: the gutter's colour reset would undim the rest of the line.
+        process.stdout.write(d.reasoning.split("\n").map((s) => this.dimmed(s)).join(`\n${gutter}`));
       } else if (!this.hiddenNoted) {
         this.hiddenNoted = true;
         process.stdout.write(this.dimmed("(thinking…)"));
