@@ -40,8 +40,10 @@ export interface Config {
   claude: {
     binary: string;
     injection: "native" | "message";
-    /** Append a refusal fallback answer to Claude's native session as its settled reply. */
+    /** Write a refusal fallback answer into Claude's native session as its own reply (impersonate mode). */
     fallback_injection: boolean;
+    /** Replace the refusal record in place (true) or append a new record after it (false). */
+    fallback_replace: boolean;
     /** Switch to DeepSeek on its own when Claude declines a request or hits its usage limit. */
     auto_fallback: boolean;
     /** Extra regex (case-insensitive) for replies that count as Claude declining; "" = built-in rules only. */
@@ -51,6 +53,8 @@ export interface Config {
   };
   codex: {
     binary: string;
+    /** Present the fallback answer as Codex's own reply in the next handoff (impersonate mode). */
+    fallback_injection: boolean;
     /** Switch to the fallback head on its own when Codex declines a request or hits its usage limit. */
     auto_fallback: boolean;
     /** Extra regex (case-insensitive) for replies that count as Codex declining; "" = built-in rules only. */
@@ -141,12 +145,14 @@ export const DEFAULT_CONFIG: Config = {
     binary: "auto",
     injection: "native",
     fallback_injection: true,
+    fallback_replace: true,
     auto_fallback: true,
     refusal_pattern: "",
     fallback_on_limit: true,
   },
   codex: {
     binary: "auto",
+    fallback_injection: true,
     auto_fallback: true,
     refusal_pattern: "",
     fallback_on_limit: true,

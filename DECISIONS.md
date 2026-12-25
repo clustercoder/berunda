@@ -305,17 +305,29 @@ so TypeScript 7 isn't usable yet), `typescript-eslint`, `eslint`, `@eslint/js`,
 - **Switch.** `/auto on|off` per session (kept in `state.json`) covers both heads;
   `claude.auto_fallback` and `codex.auto_fallback` turn each off for good.
 
-- **2026-12-24 — Claude refusal fallback injection.** After a Claude refusal,
-  keep the refusal record intact and append the fallback answer as the next Claude
-  assistant record with the existing strict native session writer. Default
-  `claude.fallback_injection` to `true`; require a recognized native session and
-  advance `claude_read_offset` past the appended record. This makes the answer the
-  operative last assistant turn on resume and prevents it from being imported twice.
-  If injection is disabled, the session is missing, the mode is message handoff, or
-  format detection rejects it, preserve the current `aside` user-note behavior for
-  that turn and report the reason. Codex remains a user note because it has no
-  writable session file. A usage-limit answer already follows the ordinary carry
-  path, so do not inject or log it twice.
+- **2026-12-24 — Claude refusal fallback injection (amended 2026-12-25).**
+  After a Claude refusal, replace the refusal record's content with the fallback
+  answer (`claude.fallback_replace`, default `true`). The original refusal text is
+  stashed in `_berunda_fallback.original_text` metadata on the replaced record,
+  alongside the source head and timestamp. The record envelope (uuid, parentUuid,
+  timestamps) is preserved, so the chain stays valid. Multi-fragment grouping only
+  collects adjacent assistant records with the same `message.id` to prevent
+  cross-invocation collisions. When `fallback_replace` is `false`, the previous
+  append mode still applies: the fallback answer is appended as a new Claude
+  assistant record via the strict native session writer. Both modes advance
+  `claude_read_offset` and `claude_leaf_uuid`, mark the answer `seen_by: [fallback,
+  "claude"]` (Claude has the answer in its session), and check idempotency via
+  `FALLBACK_MARKER`. If injection is disabled, the session is missing, the mode is
+  message handoff, or format detection rejects it, preserve the `aside` user-note
+  behavior for that turn and report the reason. A usage-limit answer follows the
+  ordinary carry path, so do not inject or log it twice.
+- **2026-12-25 — Codex refusal fallback injection.** Codex has no writable
+  session file (it keeps history in SQLite), so injection is at the transcript
+  level only: clear `aside` and do *not* add "codex" to `seen_by`. The pipeline
+  then carries the fallback answer to Codex as "You: <answer>" (the model's own
+  prior reply), which is exactly how message handoff presents assistant turns.
+  `codex.fallback_injection` (default `true`) controls this. When off, the answer
+  stays an `aside` user note as before.
 
 ## Auto-fallback for Codex, and the fallback target
 

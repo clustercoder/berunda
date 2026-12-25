@@ -6,6 +6,7 @@ import type { Block, SessionWatcher } from "../claude/refusal.js";
 import type { ImportedTurn } from "../claude/import.js";
 import type { Config } from "../core/config.js";
 import { BerundaError } from "../core/errors.js";
+import type { FallbackInjectionResult } from "../core/fallback-inject.js";
 import type { ProjectPaths } from "../core/project.js";
 import type { State } from "../core/state.js";
 import type { Transcript, Turn } from "../core/transcript.js";
@@ -68,6 +69,13 @@ export class CodexHead {
   /** Whether auto-fallback is on for Codex (config and the session's /auto toggle). */
   autoFallback(): boolean {
     return this.cfg.codex.auto_fallback && this.state.auto_fallback;
+  }
+
+  injectFallbackReply(_answer: string): FallbackInjectionResult {
+    if (!this.cfg.codex.fallback_injection) {
+      return { injected: false, reason: "codex.fallback_injection is off" };
+    }
+    return { injected: true };
   }
 
   /**

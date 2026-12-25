@@ -154,8 +154,9 @@ describe("four heads: DeepSeek → Codex → DeepSeek, Claude → DeepSeek and C
     expect(answer?.seen_by).toContain("claude");
     const sessionFile = findSessionFile(project, session.state.claude_session_id ?? "");
     expect(sessionFile).not.toBeNull();
-    const records = fs.readFileSync(sessionFile ?? "", "utf8").trim().split("\n").map((line) => JSON.parse(line) as { type?: string; message?: { role?: string; content?: Array<{ type?: string; text?: string }> } });
-    expect(records.some((r) => r.type === "assistant" && r.message?.content?.some((b) => b.text === refusal?.text))).toBe(true);
+    const records = fs.readFileSync(sessionFile ?? "", "utf8").trim().split("\n").map((line) => JSON.parse(line) as { type?: string; message?: { role?: string; content?: Array<{ type?: string; text?: string }> }; _berunda_fallback?: { original_text?: string } });
+    const marker = records.find((r) => r._berunda_fallback);
+    expect(marker?._berunda_fallback?.original_text).toBe(refusal?.text);
     const last = records.at(-1);
     expect(last?.type).toBe("assistant");
     expect(last?.message?.content?.map((b) => b.text).join("\n")).toBe(answer?.text);
@@ -255,10 +256,10 @@ describe("four heads: DeepSeek → Codex → DeepSeek, Claude → DeepSeek and C
     const answer = turns.at(-1);
     expect(answer?.head).toBe("ollama");
     expect(answer?.text).toBe("Local: Draft the press release");
-    expect(answer?.aside).toEqual(["codex"]);
+    expect(answer?.aside).toBeUndefined();
     expect(session.state.chat_head).toBe("ollama");
     const toCodex = session.plan("codex").full.find((i) => answer && i.ids.includes(answer.id));
-    expect(toCodex?.kind).toBe("user");
+    expect(toCodex?.kind).toBe("assistant");
   });
 
   it("typed messages now go to Ollama, and /deepseek carries its turns back to DeepSeek as its own", { timeout: 60000 }, async () => {

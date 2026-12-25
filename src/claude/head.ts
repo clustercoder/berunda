@@ -12,7 +12,7 @@ import type { Item } from "../handoff/pipeline.js";
 import { claudeVersion, findClaude } from "./binary.js";
 import { importSession, isPlumbing, type ImportedTurn } from "./import.js";
 import { ClaudeWatcher, type Block, type SessionWatcher } from "./refusal.js";
-import { claudeHome, realCwd, detectFormat, findSessionFile, injectMessages, isObj, majorOf, KNOWN_MAJOR, newestSessionSample, projectKey, readTail, sessionPath } from "./session.js";
+import { claudeHome, realCwd, detectFormat, findSessionFile, injectMessages, isFallbackInjected, isObj, majorOf, KNOWN_MAJOR, newestSessionSample, projectKey, readTail, replaceRefusal, sessionPath } from "./session.js";
 
 export type InjectionMode = "native" | "message";
 
@@ -32,7 +32,8 @@ export interface LaunchResult {
   block?: Block & { promptTurnId: number | null };
 }
 
-export type FallbackInjectionResult = { injected: true } | { injected: false; reason: string };
+export type { FallbackInjectionResult } from "../core/fallback-inject.js";
+import type { FallbackInjectionResult } from "../core/fallback-inject.js";
 
 /** Undo terminal modes an interactive program may leave on when it is stopped from outside. */
 export function restoreTerminal(): void {
@@ -185,27 +186,40 @@ export class ClaudeHead {
     return findSessionFile(this.paths.root, id) ?? sessionPath(this.paths.root, id);
   }
 
-  /** Append a refusal fallback answer as Claude's next settled assistant turn. */
-  injectFallbackReply(answer: string): FallbackInjectionResult {
-    if (!this.cfg.claude.fallback_injection) return { injected: false, reason: 'claude.fallback_injection = "false"' };
+  /**
+   * Write a refusal fallback answer into Claude's native session as its own
+   * assistant reply. In replace mode (default) the refusal record is overwritten;
+   * in append mode a new record is added after it.
+   */
+  injectFallbackReply(answer: string, source: "deepseek" | "ollama" = "deepseek"): FallbackInjectionResult {
+    if (!this.cfg.claude.fallback_injection) return { injected: false, reason: "claude.fallback_injection is off" };
     if (this.cfg.claude.injection === "message" || this.state.claude_mode !== "native") {
       return { injected: false, reason: 'Claude is using message handoff (claude.injection = "message")' };
     }
     const file = this.sessionFile();
     if (!file || !fs.existsSync(file)) return { injected: false, reason: "Claude session file is unavailable" };
-    const report = detectFormat(readTail(file));
+    const tail = readTail(file);
+    const report = detectFormat(tail);
     if (!report.known) return { injected: false, reason: `session format not recognized: ${report.reason}` };
+    // Idempotency: the last assistant record is already marked.
+    if (isFallbackInjected(tail)) return { injected: true };
     try {
-      const result = injectMessages({
-        file,
-        sessionId: this.state.claude_session_id ?? "",
-        cwd: realCwd(this.paths.root),
-        version: this.claudeVersion(),
-        messages: [{ role: "assistant", text: answer }],
-        ...(gitBranch(this.paths.root) ? { gitBranch: gitBranch(this.paths.root) } : {}),
-      });
-      this.state.claude_read_offset = result.endOffset;
-      if (result.leafUuid) this.state.claude_leaf_uuid = result.leafUuid;
+      if (this.cfg.claude.fallback_replace) {
+        const result = replaceRefusal({ file, answer, source });
+        this.state.claude_read_offset = result.endOffset;
+        if (result.leafUuid) this.state.claude_leaf_uuid = result.leafUuid;
+      } else {
+        const result = injectMessages({
+          file,
+          sessionId: this.state.claude_session_id ?? "",
+          cwd: realCwd(this.paths.root),
+          version: this.claudeVersion(),
+          messages: [{ role: "assistant", text: answer }],
+          ...(gitBranch(this.paths.root) ? { gitBranch: gitBranch(this.paths.root) } : {}),
+        });
+        this.state.claude_read_offset = result.endOffset;
+        if (result.leafUuid) this.state.claude_leaf_uuid = result.leafUuid;
+      }
       this.saveState();
       return { injected: true };
     } catch (err) {

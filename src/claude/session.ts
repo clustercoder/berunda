@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { BerundaError, errorMessage } from "../core/errors.js";
+import { FALLBACK_MARKER, type FallbackMeta } from "../core/fallback-inject.js";
+import type { Head } from "../core/transcript.js";
 import type { ChatMessage } from "../handoff/render.js";
 
 /**
@@ -256,6 +258,148 @@ export interface InjectResult {
  * messages as the user's, assistant messages (including DeepSeek's replies)
  * as Claude's own. Refuses to touch a file in an unrecognized format.
  */
+/** Extract joined text from a Claude message's content blocks. */
+function contentText(msg: Obj): string {
+  const c = msg.content;
+  if (typeof c === "string") return c;
+  if (!Array.isArray(c)) return "";
+  return c
+    .map((b) => (isObj(b) && b.type === "text" && typeof b.text === "string" ? b.text : ""))
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+export interface ReplaceRefusalOptions {
+  file: string;
+  answer: string;
+  source: Head;
+  now?: () => Date;
+}
+
+export interface ReplaceRefusalResult {
+  leafUuid: string;
+  endOffset: number;
+}
+
+/**
+ * Replace the last assistant record in a Claude session with the fallback
+ * answer, preserving its uuid, parentUuid and timestamp so the chain stays
+ * intact and the next resume continues from it. Multi-fragment turns (several
+ * records with the same message.id) collapse to one record. The original
+ * refusal text is stashed in a metadata field.
+ */
+export function replaceRefusal(opts: ReplaceRefusalOptions): ReplaceRefusalResult {
+  const text = fs.readFileSync(opts.file, "utf8");
+  const lines = text.split("\n");
+
+  type Parsed = { index: number; obj: Obj };
+  const assistants: Parsed[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line?.trim()) continue;
+    let o: unknown;
+    try {
+      o = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isObj(o) || o.type !== "assistant" || o.isSidechain === true || o.isApiErrorMessage === true) continue;
+    assistants.push({ index: i, obj: o });
+  }
+
+  if (assistants.length === 0) {
+    throw new BerundaError("claude-session", "No assistant record to replace in the session file", "claude.fallback_replace");
+  }
+
+  const last = assistants[assistants.length - 1];
+  if (!last) {
+    throw new BerundaError("claude-session", "No assistant record to replace in the session file", "claude.fallback_replace");
+  }
+
+  // Idempotency: the record was already replaced.
+  if (FALLBACK_MARKER in last.obj) {
+    return { leafUuid: typeof last.obj.uuid === "string" ? last.obj.uuid : "", endOffset: Buffer.byteLength(text) };
+  }
+
+  // Collect all fragment records of this turn (same message.id).
+  const lastMsg = isObj(last.obj.message) ? last.obj.message : {};
+  const msgId = typeof lastMsg.id === "string" ? lastMsg.id : null;
+  let firstOfTurn = assistants.length - 1;
+  if (msgId) {
+    while (firstOfTurn > 0) {
+      const prev = assistants[firstOfTurn - 1];
+      if (!prev) break;
+      const prevMsg = isObj(prev.obj.message) ? prev.obj.message : {};
+      if (typeof prevMsg.id !== "string" || prevMsg.id !== msgId) break;
+      const cur = assistants[firstOfTurn];
+      if (!cur || prev.index !== cur.index - 1) break;
+      firstOfTurn--;
+    }
+  }
+
+  // Stash the full original text from all fragments.
+  const originalText = assistants
+    .slice(firstOfTurn)
+    .map((a) => contentText(isObj(a.obj.message) ? a.obj.message : {}))
+    .filter(Boolean)
+    .join("\n\n");
+
+  const anchor = assistants[firstOfTurn];
+  if (!anchor) {
+    throw new BerundaError("claude-session", "No assistant record to replace in the session file", "claude.fallback_replace");
+  }
+  const anchorMsg = isObj(anchor.obj.message) ? anchor.obj.message : {};
+
+  const replacement: Obj = {
+    ...anchor.obj,
+    message: {
+      ...anchorMsg,
+      content: [{ type: "text", text: opts.answer }],
+      stop_reason: "end_turn",
+      stop_sequence: null,
+    },
+    [FALLBACK_MARKER]: { source: opts.source, original_text: originalText, injected_at: (opts.now?.() ?? new Date()).toISOString() } satisfies FallbackMeta,
+  };
+
+  // Replace the anchor line and drop any extra fragment lines.
+  const removeSet = new Set(assistants.slice(firstOfTurn).map((a) => a.index));
+  const newLines: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (removeSet.has(i)) {
+      if (i === anchor.index) newLines.push(JSON.stringify(replacement));
+    } else {
+      const line = lines[i];
+      if (line !== undefined) newLines.push(line);
+    }
+  }
+
+  const newText = newLines.join("\n");
+  try {
+    fs.writeFileSync(opts.file, newText, { mode: 0o600 });
+  } catch (err) {
+    throw new BerundaError("claude-session", `Cannot write Claude's session file ${opts.file}: ${errorMessage(err)}`, "claude.fallback_replace");
+  }
+  return { leafUuid: typeof anchor.obj.uuid === "string" ? anchor.obj.uuid : "", endOffset: Buffer.byteLength(newText) };
+}
+
+/** True when a record carries the fallback injection marker. */
+export function isFallbackInjected(text: string): boolean {
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (!line?.trim()) continue;
+    let o: unknown;
+    try {
+      o = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isObj(o) || o.type !== "assistant" || o.isSidechain === true) continue;
+    return FALLBACK_MARKER in o;
+  }
+  return false;
+}
+
 export function injectMessages(opts: InjectOptions): InjectResult {
   const exists = fs.existsSync(opts.file);
   const text = exists ? fs.readFileSync(opts.file, "utf8") : "";

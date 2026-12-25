@@ -77,8 +77,8 @@ interface SendOpts {
   existingTurnId?: number;
   /** Heads that get the reply only as the user's note (the head that declined the request). */
   aside?: Head[];
-  /** Try to settle a Claude refusal with the fallback answer before logging it. */
-  injectFallbackReply?: (answer: string) => boolean;
+  /** Try to settle a refusal with the fallback answer before logging it. */
+  injectFallbackReply?: (answer: string) => { injected: boolean; addToSeenBy?: Head };
   /** Attach the project snapshot even if it was already sent. */
   workspace?: boolean;
 }
@@ -477,8 +477,11 @@ export class Session {
     // Delivery succeeded: only now mark the sync as seen and log the turns.
     this.transcript.markSeen("deepseek", deltaIds);
     if (logText !== null) this.transcript.append({ role: "user", text: logText, seen_by: opts.seenBy ?? ["deepseek"] });
-    const injected = opts.injectFallbackReply?.(res.answer) ?? false;
-    const reply = this.transcript.append({ role: "assistant", head: "deepseek", text: res.answer, seen_by: injected ? ["deepseek", "claude"] : ["deepseek"], ...(!injected && opts.aside?.length ? { aside: opts.aside } : {}) });
+    const injection = opts.injectFallbackReply?.(res.answer);
+    const injected = injection?.injected ?? false;
+    const seenBy: Head[] = ["deepseek"];
+    if (injected && injection?.addToSeenBy) seenBy.push(injection.addToSeenBy);
+    const reply = this.transcript.append({ role: "assistant", head: "deepseek", text: res.answer, seen_by: seenBy, ...(!injected && opts.aside?.length ? { aside: opts.aside } : {}) });
     if (res.reasoning) fs.appendFileSync(this.paths.reasoning, JSON.stringify({ turn: reply.id, text: res.reasoning }) + "\n", { mode: 0o600 });
     this.afterSend(res, opts.auto === true);
     this.prebuild();
@@ -528,8 +531,11 @@ export class Session {
     this.stats("ollama", started, res.answer, ` · ${model} · local`);
     this.transcript.markSeen("ollama", existing === undefined ? req.ids : [...req.ids, existing]);
     if (existing === undefined) this.transcript.append({ role: "user", text: opts.logText ?? text, seen_by: opts.seenBy ?? ["ollama"] });
-    const injected = opts.injectFallbackReply?.(res.answer) ?? false;
-    const reply = this.transcript.append({ role: "assistant", head: "ollama", text: res.answer, seen_by: injected ? ["ollama", "claude"] : ["ollama"], ...(!injected && opts.aside?.length ? { aside: opts.aside } : {}) });
+    const injection = opts.injectFallbackReply?.(res.answer);
+    const injected = injection?.injected ?? false;
+    const ollamaSeenBy: Head[] = ["ollama"];
+    if (injected && injection?.addToSeenBy) ollamaSeenBy.push(injection.addToSeenBy);
+    const reply = this.transcript.append({ role: "assistant", head: "ollama", text: res.answer, seen_by: ollamaSeenBy, ...(!injected && opts.aside?.length ? { aside: opts.aside } : {}) });
     if (res.reasoning) fs.appendFileSync(this.paths.reasoning, JSON.stringify({ turn: reply.id, text: res.reasoning }) + "\n", { mode: 0o600 });
     this.prebuild();
   }
@@ -629,19 +635,29 @@ export class Session {
     out("");
     const opts: SendOpts = { auto: true, existingTurnId: promptTurnId };
     if (block.kind === "refusal") {
+      opts.aside = [from];
       if (from === "claude") {
-        opts.aside = [from];
         opts.injectFallbackReply = (answer) => {
-          const result = this.claude.injectFallbackReply(answer);
+          const result = this.claude.injectFallbackReply(answer, to);
           if (result.injected) {
             opts.aside = undefined;
             this.screen.transition(from, to, "↩ auto · Claude reply saved");
-            return true;
+            return { injected: true, addToSeenBy: "claude" };
           }
           this.note(`claude: fallback answer kept as a user note (${result.reason})`);
-          return false;
+          return { injected: false };
         };
-      } else opts.aside = [from];
+      } else if (from === "codex") {
+        opts.injectFallbackReply = (answer) => {
+          const result = this.codex.injectFallbackReply(answer);
+          if (result.injected) {
+            opts.aside = undefined;
+            return { injected: true };
+          }
+          this.note(`codex: fallback answer kept as a user note (${result.reason})`);
+          return { injected: false };
+        };
+      }
     }
     if (to === "ollama") await this.sendToOllama(block.prompt, opts);
     else await this.sendToDeepSeek(block.prompt, opts);
