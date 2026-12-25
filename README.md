@@ -26,6 +26,10 @@ The shared transcript is the body; DeepSeek, Claude, Codex and Ollama are its he
 In a terminal, BERUNDA pins a header bar to the top row. The active head's
 badge sits in its top-right corner.
 
+<p align="center">
+  <img src="assets/terminal-preview.svg" alt="BERUNDA terminal interface showing a session that moves between DeepSeek, Claude Code and Ollama" width="720">
+</p>
+
 ## How it works
 
 - **Shared transcript.** Every turn is appended to `.berunda/session.jsonl` in
